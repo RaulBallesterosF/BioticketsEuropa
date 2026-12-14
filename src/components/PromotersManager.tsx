@@ -47,7 +47,7 @@ export const PromotersManager: React.FC<PromotersManagerProps> = ({
         comisionPactadaPct: Number(comisionPactadaPct),
         retencionGarantiaPct: Number(retencionGarantiaPct),
         contratoFirmado: true,
-        subdominio: subdominio || `${nombreEmpresa.toLowerCase().replace(/[^a-z0-9]/g, '')}.eurotickets.pro`,
+        subdominio: subdominio || `${nombreEmpresa.toLowerCase().replace(/[^a-z0-9]/g, '')}.bioticketseuropa.com`,
         colorPrimario,
       });
 
@@ -213,7 +213,7 @@ export const PromotersManager: React.FC<PromotersManagerProps> = ({
               </label>
               <input
                 type="text"
-                placeholder="festival.eurotickets.pro"
+                placeholder="festival.bioticketseuropa.com"
                 value={subdominio}
                 onChange={(e) => setSubdominio(e.target.value)}
                 className="w-full bg-slate-950/80 border border-white/10 rounded-xl p-3 text-xs text-white"
@@ -266,7 +266,7 @@ export const PromotersManager: React.FC<PromotersManagerProps> = ({
             </div>
 
             <div className="pt-3 border-t border-white/5 flex justify-between items-center text-[11px] text-slate-400">
-              <span>Comisión EuroTickets: <strong className="text-white">{p.comisionPactadaPct}%</strong></span>
+              <span>Comisión BioticketsEuropa: <strong className="text-white">{p.comisionPactadaPct}%</strong></span>
               <span>Retención D+3: <strong className="text-amber-400">{p.retencionGarantiaPct}%</strong></span>
             </div>
           </div>

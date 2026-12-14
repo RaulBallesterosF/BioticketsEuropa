@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import jsQR from 'jsqr';
 import { Evento, ValidacionResultado, Ticket } from '../types';
 import {
   Camera,
@@ -32,7 +33,7 @@ export const GateScanner: React.FC<GateScannerProps> = ({
   const [errorCamara, setErrorCamara] = useState<string | null>(null);
   const [codigoManual, setCodigoManual] = useState('');
   const [resultado, setResultado] = useState<ValidacionResultado | null>(null);
-  const [cooldown, setCooldown] = useState(0); // 5 segundos entre lecturas
+  const [cooldown, setCooldown] = useState(0); // pausa breve entre lecturas
   const [sonidoHabilitado, setSonidoHabilitado] = useState(true);
   const [historialEscaneos, setHistorialEscaneos] = useState<
     { id: string; estado: 'VALIDO' | 'USADO' | 'INVALIDO'; timestamp: string; mensaje: string }[]
@@ -41,6 +42,9 @@ export const GateScanner: React.FC<GateScannerProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const cooldownIntervalRef = useRef<any>(null);
+  const cooldownRef = useRef(0);
+  const ocupadoRef = useRef(false);
+  const procesarRef = useRef<(codigo: string) => Promise<void>>(async () => {});
 
   // Métricas de aforo en tiempo real
   const ticketsEvento = tickets.filter((t) => t.eventoId === evento.id);
@@ -49,7 +53,7 @@ export const GateScanner: React.FC<GateScannerProps> = ({
   const pendientesIngreso = Math.max(0, totalVendidas - totalIngresadas);
   const porcentajeAforo = totalVendidas > 0 ? Math.round((totalIngresadas / totalVendidas) * 100) : 0;
 
-  // Manejo del temporizador de 5 segundos de espera entre lecturas
+  // Pausa breve entre lecturas
   useEffect(() => {
     if (cooldown > 0) {
       cooldownIntervalRef.current = setInterval(() => {
@@ -129,8 +133,61 @@ export const GateScanner: React.FC<GateScannerProps> = ({
     };
   }, []);
 
+  // La cámara se enciende, pero hace falta DECODIFICAR los fotogramas: BarcodeDetector nativo si existe, jsQR si no.
+  useEffect(() => {
+    if (!camaraActiva) return;
+    let parar = false;
+    const video = videoRef.current;
+    if (video && streamRef.current && video.srcObject !== streamRef.current) {
+      video.srcObject = streamRef.current;
+      video.play?.().catch(() => {});
+    }
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const detector = typeof (window as any).BarcodeDetector !== 'undefined' ? new (window as any).BarcodeDetector({ formats: ['qr_code'] }) : null;
+    let ultimo = '';
+    let ultimoT = 0;
+    let temporizador: number | undefined;
+
+    const leer = async () => {
+      if (parar) return;
+      const v = videoRef.current;
+      if (v && v.readyState >= 2 && v.videoWidth > 0 && cooldownRef.current === 0 && !ocupadoRef.current) {
+        let texto: string | null = null;
+        try {
+          if (detector) {
+            const r = await detector.detect(v);
+            texto = r[0]?.rawValue ?? null;
+          } else if (ctx) {
+            const escala = Math.min(1, 720 / v.videoWidth);
+            canvas.width = Math.round(v.videoWidth * escala);
+            canvas.height = Math.round(v.videoHeight * escala);
+            ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+            const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            texto = jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' })?.data ?? null;
+          }
+        } catch {
+          texto = null;
+        }
+        // Evita volver a enviar el mismo QR mientras sigue delante de la cámara.
+        if (texto && !(texto === ultimo && Date.now() - ultimoT < 4000)) {
+          ultimo = texto;
+          ultimoT = Date.now();
+          void procesarRef.current(texto);
+        }
+      }
+      temporizador = window.setTimeout(leer, 180);
+    };
+    leer();
+    return () => {
+      parar = true;
+      window.clearTimeout(temporizador);
+    };
+  }, [camaraActiva]);
+
   const procesarValidacion = async (codigo: string) => {
-    if (!codigo.trim() || cooldown > 0) return;
+    if (!codigo.trim() || cooldown > 0 || ocupadoRef.current) return;
+    ocupadoRef.current = true;
 
     try {
       const res = await onValidarTicket(codigo.trim());
@@ -142,8 +199,8 @@ export const GateScanner: React.FC<GateScannerProps> = ({
         reproducirSonido('ERROR');
       }
 
-      // Iniciar cooldown de 5 segundos obligatorio
-      setCooldown(5);
+      // Pausa breve para no leer dos veces el mismo código
+      setCooldown(2);
 
       // Agregar al historial de torniquete
       setHistorialEscaneos((prev) => [
@@ -165,9 +222,13 @@ export const GateScanner: React.FC<GateScannerProps> = ({
       };
       setResultado(errorRes);
       reproducirSonido('ERROR');
-      setCooldown(5);
+      setCooldown(2);
+    } finally {
+      ocupadoRef.current = false;
     }
   };
+  cooldownRef.current = cooldown;
+  procesarRef.current = procesarValidacion;
 
   return (
     <div className="space-y-6">
@@ -218,7 +279,7 @@ export const GateScanner: React.FC<GateScannerProps> = ({
           </div>
           <div className="mt-2">
             <span className="text-xs font-bold text-white block">Torniquete Activo</span>
-            <span className="text-[11px] text-slate-400">Cooldown: 5 segundos</span>
+            <span className="text-[11px] text-slate-400">Pausa entre lecturas: 2 s</span>
           </div>
         </div>
       </div>
@@ -297,7 +358,7 @@ export const GateScanner: React.FC<GateScannerProps> = ({
               </div>
             )}
 
-            {/* Overlay de Cooldown de 5 segundos */}
+            {/* Overlay de pausa breve entre lecturas */}
             {cooldown > 0 && (
               <div className="absolute inset-0 bg-slate-950/85 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center z-20">
                 <div className="w-16 h-16 rounded-full border-4 border-indigo-500/30 border-t-indigo-400 flex items-center justify-center text-2xl font-black text-indigo-300 font-mono animate-spin">
@@ -310,7 +371,7 @@ export const GateScanner: React.FC<GateScannerProps> = ({
                 <div className="w-48 h-1.5 bg-slate-800 rounded-full mt-3 overflow-hidden">
                   <div
                     className="h-full bg-indigo-500 transition-all duration-1000 ease-linear"
-                    style={{ width: `${((5 - cooldown) / 5) * 100}%` }}
+                    style={{ width: `${((2 - cooldown) / 2) * 100}%` }}
                   ></div>
                 </div>
               </div>
@@ -329,7 +390,7 @@ export const GateScanner: React.FC<GateScannerProps> = ({
               <Keyboard className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
               <input
                 type="text"
-                placeholder="Código QR o lector PDA (Ej: ET-100201)"
+                placeholder="Código QR o lector PDA (Ej: BT-7K3M9QXA)"
                 value={codigoManual}
                 onChange={(e) => setCodigoManual(e.target.value)}
                 disabled={cooldown > 0}

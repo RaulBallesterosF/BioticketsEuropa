@@ -324,7 +324,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           <div className="flex flex-wrap gap-2 text-xs">
             <button
               onClick={() => {
-                const evNombre = eventoSeleccionado?.nombre || 'EuroTickets Tour 2026';
+                const evNombre = eventoSeleccionado?.nombre || 'BioticketsEuropa Tour';
                 notificarAsientoExpirando(evNombre, ['VIP-A1', 'VIP-A2'], 120);
               }}
               className="px-3 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold transition flex items-center gap-1.5"
@@ -335,7 +335,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
 
             <button
               onClick={() => {
-                const evNombre = eventoSeleccionado?.nombre || 'EuroTickets Tour 2026';
+                const evNombre = eventoSeleccionado?.nombre || 'BioticketsEuropa Tour';
                 notificarAsientoLiberado(evNombre, ['VIP-A1']);
               }}
               className="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 font-bold transition flex items-center gap-1.5"
@@ -346,7 +346,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
 
             <button
               onClick={() => {
-                const evNombre = eventoSeleccionado?.nombre || 'EuroTickets Tour 2026';
+                const evNombre = eventoSeleccionado?.nombre || 'BioticketsEuropa Tour';
                 notificarInicioEvento(
                   evNombre,
                   new Date(Date.now() + 1800000).toISOString(),
@@ -362,7 +362,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
 
             <button
               onClick={() => {
-                const evNombre = eventoSeleccionado?.nombre || 'EuroTickets Tour 2026';
+                const evNombre = eventoSeleccionado?.nombre || 'BioticketsEuropa Tour';
                 notificarPuertasAbiertas(evNombre, 'Acceso Norte - Puerta 4');
               }}
               className="px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold transition flex items-center gap-1.5"

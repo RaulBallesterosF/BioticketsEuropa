@@ -160,7 +160,7 @@ export const generarReporteLiquidacionPDF = (
   doc.text(`-${formatearMoneda(totalDeducciones, reporte.moneda)}`, card2X + 4, cursorY + 12);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7);
-  doc.text('Fee EuroTickets (8%) + Reserva (10%)', card2X + 4, cursorY + 16.5);
+  doc.text('Fee plataforma + Reserva de garantía', card2X + 4, cursorY + 16.5);
 
   // Tarjeta 3: Neto a Transferir
   const card3X = margin + (cardWidth + 3) * 2;
@@ -211,7 +211,7 @@ export const generarReporteLiquidacionPDF = (
         : '0.00 ' + reporte.moneda,
     ],
     [
-      'Comisión de Plataforma EuroTickets (Software SaaS)',
+      'Comisión de plataforma (BioticketsEuropa)',
       `${promotor.comisionPactadaPct || 8}%`,
       '-',
       `-${formatearMoneda(reporte.desglose.totalFeeEuroTickets, reporte.moneda)}`,
@@ -374,12 +374,12 @@ export const generarReporteLiquidacionPDF = (
   doc.setFontSize(6.5);
   doc.setTextColor(148, 163, 184);
   doc.text(
-    'Este documento constituye un comprobante oficial de liquidación financiera emitido conforme a las directivas de comercio electrónico de la UE y la Ley 1493 de Espectáculos Públicos.',
+    'Documento informativo de liquidación generado por BioticketsEuropa a partir de las ventas registradas. Su validez fiscal debe confirmarla el departamento financiero.',
     margin,
     cursorY
   );
   doc.text(
-    `EuroTickets Pro Financial Gateway — Hash de Certificación: SHA256-${Math.random().toString(36).substring(2, 12).toUpperCase()} — Página 1 de 1`,
+    `BioticketsEuropa - Generado el ${new Date().toLocaleString('es-ES')} - Página 1 de 1`,
     margin,
     cursorY + 4
   );

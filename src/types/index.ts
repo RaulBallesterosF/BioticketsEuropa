@@ -190,6 +190,8 @@ export interface Ticket {
   telefono: string;
   qrData: string;
   hmacSignature?: string;
+  ordenId?: string;
+  ordenToken?: string;
   validado: boolean;
   fechaValidacion: string | null;
   validadorNombre?: string;
@@ -287,4 +289,71 @@ export interface PreferenciasNotificacion {
   alertasInicioEvento: boolean;
   alertasPuertasAbiertas: boolean;
   sonidoHabilitado: boolean;
+}
+
+
+// ───── Tipos de la API real ─────
+export interface EstadoMapaServidor {
+  evento: Evento;
+  mapa: MapaRecinto;
+  idsVendidos: string[];
+  /** Asientos retenidos por OTRAS personas (los tuyos van en misReservas). */
+  idsBloqueados: string[];
+  misReservas: AsientoItem[];
+  segundosRestantes: number;
+  disponibilidadZonas: Record<string, { aforo: number; vendidas: number; bloqueadas: number; disponibles: number }>;
+  ventaAbierta: boolean;
+}
+
+export interface CotizacionServidor {
+  moneda: 'EUR' | 'COP' | 'USD';
+  lineas: { id: string; numero: string; desglose: DesgloseFinanciero }[];
+  total: DesgloseFinanciero;
+  modoPago: 'stripe' | 'demo';
+}
+
+export interface DatosCheckout {
+  eventoId: number;
+  nombre: string;
+  email: string;
+  telefono?: string;
+  whatsappOptIn: boolean;
+  aceptaCondiciones: boolean;
+}
+
+export interface ResultadoCheckout {
+  ordenId: string;
+  token: string;
+  modo: 'stripe' | 'demo';
+  /** Solo con Stripe: página de pago a la que hay que redirigir. */
+  url?: string;
+  /** Solo en modo demo: las entradas ya emitidas. */
+  estado?: string;
+  tickets?: Ticket[];
+}
+
+export interface PedidoServidor {
+  id: string;
+  estado: 'PENDIENTE' | 'PAGADA' | 'CANCELADA' | 'EXPIRADA' | 'CONFLICTO';
+  modo: 'stripe' | 'demo';
+  eventoId: number;
+  email: string;
+  tickets: Ticket[];
+  envios: { canal: string; destino: string; estado: string; creado: string }[];
+  mensaje?: string;
+}
+
+export interface ResultadoEnvio {
+  canal: 'email' | 'whatsapp' | 'todos';
+  estado: 'ENVIADO' | 'GUARDADO_LOCAL' | 'ERROR' | 'NO_CONFIGURADO';
+  detalle?: string;
+}
+
+export interface ConfigPublica {
+  marca: string;
+  pagos: 'stripe' | 'demo';
+  whatsappAutomatico: boolean;
+  emailConfigurado: boolean;
+  maxEntradas: number;
+  holdMinutos: number;
 }

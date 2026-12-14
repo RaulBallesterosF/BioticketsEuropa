@@ -4,16 +4,14 @@ import tailwindcss from '@tailwindcss/vite';
 import path from 'path';
 
 export default defineConfig({
-  plugins: [
-    react(),
-    tailwindcss(),
-  ],
+  plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
       '@': path.resolve(import.meta.dirname || '.', '.'),
     },
   },
-  base: './',
+  // Rutas absolutas: la web se sirve desde la raíz del dominio y las URLs de /assets funcionan también en rutas profundas.
+  base: '/',
   build: {
     outDir: 'dist',
     emptyOutDir: true,
@@ -22,5 +20,9 @@ export default defineConfig({
   server: {
     port: 3000,
     host: '0.0.0.0',
+    // En desarrollo, /api se redirige al servidor Node (npm run dev:api). No cambies el Host (sin changeOrigin): el servidor lo usa para validar el origen.
+    proxy: {
+      '/api': 'http://localhost:8787',
+    },
   },
 });

@@ -2,10 +2,13 @@
 <html lang="es" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>BioticketsEuropa — Enterprise Platform</title>
+    <!-- Sin maximum-scale ni user-scalable=no: el zoom del navegador es un requisito de accesibilidad (WCAG 1.4.4).
+         El plano de asientos gestiona sus propios gestos de pellizco. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>BioticketsEuropa — Venta de entradas para conciertos</title>
+    <meta name="description" content="Compra tus entradas para conciertos eligiendo tu asiento en el plano interactivo. Recíbelas en PDF con QR por email o WhatsApp." />
     <meta name="theme-color" content="#000000" />
-    <link rel="stylesheet" href="/src/index.css" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   </head>
   <body class="bg-black text-slate-100 antialiased selection:bg-blue-600 selection:text-white min-h-screen">
     <div id="root"></div>

@@ -9,41 +9,46 @@ import {
   ReporteLiquidacion,
   ReportePyG,
   ValidacionResultado,
+  ConfigPublica,
 } from './types';
 import {
-  login,
   logout,
   obtenerUsuarioActual,
+  obtenerConfig,
   obtenerEmpresarios,
   crearEmpresario,
   obtenerEventos,
   crearEvento,
+  actualizarEvento,
   eliminarEvento,
   obtenerMapaAsientos,
   guardarConfiguracionMapa,
-  bloquearAsientos,
+  reservarAsientos,
   liberarAsientos,
-  comprarTickets,
+  liberarTodosLosAsientos,
+  iniciarCheckout,
+  consultarPedido,
+  cancelarPedido,
   obtenerMisTickets,
+  obtenerTicketsStaff,
   validarTicketEnPuerta,
   obtenerReporteLiquidacion,
   obtenerReportePyG,
 } from './services/ticketService';
+import { mensajeDeError } from './services/api';
 import { Navbar } from './components/Navbar';
 import { SeatMapCanvas } from './components/SeatMapCanvas';
 import { SeatMapStudio } from './components/SeatMapStudio';
-import { CheckoutModal } from './components/CheckoutModal';
+import { CheckoutModal, DatosContacto } from './components/CheckoutModal';
 import { GateScanner } from './components/GateScanner';
 import { FinancialSettlement } from './components/FinancialSettlement';
 import { AnalyticsDashboard } from './components/AnalyticsDashboard';
 import { PromotersManager } from './components/PromotersManager';
 import { EventManager } from './components/EventManager';
 import { TicketPassModal } from './components/TicketPassModal';
-import { VirtualQueueModal } from './components/VirtualQueueModal';
-import { GoDaddyDeployment } from './components/GoDaddyDeployment';
 import { NotificationCenterModal } from './components/NotificationCenterModal';
 import { SmartSeatSuggester } from './components/SmartSeatSuggester';
-import { SuperAdminLoginModal } from './components/SuperAdminLoginModal';
+import { LoginModal } from './components/LoginModal';
 import {
   inicializarServiceWorker,
   suscribirNotificaciones,
@@ -71,8 +76,11 @@ import {
 export default function App() {
   // Estado de Autenticación
   const [usuario, setUsuario] = useState<Usuario | null>(null);
-  const [emailLogin, setEmailLogin] = useState('admin@eurotickets.com');
-  const [passwordLogin, setPasswordLogin] = useState('123456');
+  const usuarioRef = useRef<Usuario | null>(null);
+  usuarioRef.current = usuario;
+  const [loginAbierto, setLoginAbierto] = useState(false);
+  const [config, setConfig] = useState<ConfigPublica | null>(null);
+  const [cargando, setCargando] = useState(true);
 
   // Estado de Navegación
   const [activeTab, setActiveTab] = useState<string>('b2c');
@@ -85,12 +93,14 @@ export default function App() {
   const [mapaActual, setMapaActual] = useState<MapaRecinto | null>(null);
   const [idsVendidos, setIdsVendidos] = useState<string[]>([]);
   const [idsBloqueados, setIdsBloqueados] = useState<string[]>([]);
+  const [disponibilidadZonas, setDisponibilidadZonas] = useState<Record<string, any>>({});
+  const [ventaAbierta, setVentaAbierta] = useState(true);
+  const [ticketsStaff, setTicketsStaff] = useState<Ticket[]>([]);
   const [diaFeriaActivo, setDiaFeriaActivo] = useState<number>(1);
 
   // Carrito de Selección Multi-Asiento & SeatLock 10 Minutos
   const [asientosSeleccionados, setAsientosSeleccionados] = useState<AsientoItem[]>([]);
   const [tiempoRestante, setTiempoRestante] = useState<number>(0);
-  const [cantidadAutoSelect, setCantidadAutoSelect] = useState<number>(2);
   const timerRef = useRef<any>(null);
 
   // Modales
@@ -99,7 +109,6 @@ export default function App() {
   const [ticketsComprados, setTicketsComprados] = useState<Ticket[]>([]);
   const [reporteLiquidacion, setReporteLiquidacion] = useState<ReporteLiquidacion | null>(null);
   const [reportePyG, setReportePyG] = useState<ReportePyG | null>(null);
-  const [mostrarFilaVirtual, setMostrarFilaVirtual] = useState(false);
   const [modalNotificacionesAbierto, setModalNotificacionesAbierto] = useState(false);
   const [unreadNotifCount, setUnreadNotifCount] = useState<number>(0);
   const [permisoNotif, setPermisoNotif] = useState<NotificationPermission>(
@@ -119,11 +128,10 @@ export default function App() {
 
   // Carga Inicial
   useEffect(() => {
-    const userGuardado = obtenerUsuarioActual();
-    if (userGuardado) {
-      setUsuario(userGuardado);
-    }
+    obtenerUsuarioActual().then((u) => u && setUsuario(u));
+    obtenerConfig().then(setConfig).catch(() => {});
     inicializarDatos();
+    procesarRetornoDePago();
 
     // Inicializar Service Worker y sincronizar notificaciones
     inicializarServiceWorker();
@@ -143,28 +151,88 @@ export default function App() {
 
   const inicializarDatos = async () => {
     try {
-      const [proms, evs, tks] = await Promise.all([
-        obtenerEmpresarios(),
-        obtenerEventos(),
-        obtenerMisTickets(),
-      ]);
-
+      const [proms, evs, tks] = await Promise.all([obtenerEmpresarios(), obtenerEventos(), obtenerMisTickets()]);
       setPromotores(proms);
-      if (proms.length > 0 && !promotorActivo) {
-        setPromotorActivo(proms[0]);
-      }
-
       setEventos(evs);
-      if (evs.length > 0 && !eventoSeleccionado) {
+      if (evs.length > 0) {
+        setPromotorActivo(proms.find((p) => p.id === evs[0].promotorId) ?? proms[0] ?? null);
         setEventoSeleccionado(evs[0]);
         cargarMapa(evs[0].id);
-        cargarReporte(evs[0].id);
+      } else if (proms.length > 0) {
+        setPromotorActivo(proms[0]);
       }
-
       setTicketsComprados(tks);
     } catch (err) {
       console.error('Error inicializando datos:', err);
+      mostrarMensaje(mensajeDeError(err, 'No se pudo cargar la cartelera.'), 'error');
+    } finally {
+      setCargando(false);
     }
+  };
+
+  // Carga lo que solo ve el personal (todas las entradas, eventos y promotores de su ámbito) cuando inicia sesión.
+  useEffect(() => {
+    if (!usuario) {
+      setTicketsStaff([]);
+      return;
+    }
+    (async () => {
+      try {
+        const [evs, proms, tks] = await Promise.all([obtenerEventos(), obtenerEmpresarios(), obtenerTicketsStaff()]);
+        setEventos(evs);
+        setPromotores(proms);
+        setTicketsStaff(tks);
+        if (eventoSeleccionado) cargarReporte(eventoSeleccionado.id);
+      } catch (err) {
+        console.error('Error cargando datos del personal:', err);
+      }
+    })();
+  }, [usuario?.id, usuario?.rol]);
+
+  // Vuelta desde Stripe (?pago=ok|cancelado) o desde el enlace del email (?orden=…&t=…)
+  const procesarRetornoDePago = async () => {
+    const q = new URLSearchParams(window.location.search);
+    const orden = q.get('orden');
+    const t = q.get('t');
+    const pago = q.get('pago');
+    if (!orden || !t) return;
+    window.history.replaceState({}, '', window.location.pathname); // el token no debe quedarse en la barra de direcciones
+    try {
+      if (pago === 'cancelado') {
+        await cancelarPedido(orden, t);
+        mostrarMensaje('Has cancelado el pago. Los asientos se han liberado.', 'error');
+        return;
+      }
+      mostrarMensaje(pago === 'ok' ? 'Confirmando tu pago…' : 'Cargando tus entradas…');
+      for (let intento = 0; intento < 30; intento++) {
+        const p = await consultarPedido(orden, t);
+        if (p.estado === 'PAGADA') {
+          setTicketsComprados(await obtenerMisTickets({ id: orden, token: t }));
+          if (p.tickets[0]) setTicketModal(p.tickets[0]);
+          setActiveTab('tickets');
+          mostrarMensaje(pago === 'ok' ? '¡Pago confirmado! Te hemos enviado las entradas por email.' : 'Tus entradas.');
+          return;
+        }
+        if (p.estado === 'CONFLICTO') {
+          mostrarMensaje(p.mensaje ?? 'Hubo un problema con tu pedido. Contacta con nosotros.', 'error');
+          return;
+        }
+        if (p.estado !== 'PENDIENTE') {
+          mostrarMensaje('Este pedido ya no está activo.', 'error');
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+      mostrarMensaje('Tu pago aún se está confirmando. Recibirás las entradas por email en unos minutos.', 'error');
+    } catch (err) {
+      mostrarMensaje(mensajeDeError(err, 'No se pudo consultar tu pedido.'), 'error');
+    }
+  };
+
+  /** El carrito y su cuenta atrás los manda el servidor: es la única fuente de verdad. */
+  const aplicarCarrito = (items: AsientoItem[], segundos: number) => {
+    setAsientosSeleccionados(items);
+    setTiempoRestante(items.length > 0 ? segundos : 0);
   };
 
   const cargarMapa = async (eventoId: number) => {
@@ -173,12 +241,27 @@ export default function App() {
       setMapaActual(data.mapa);
       setIdsVendidos(data.idsVendidos);
       setIdsBloqueados(data.idsBloqueados);
+      setDisponibilidadZonas(data.disponibilidadZonas);
+      setVentaAbierta(data.ventaAbierta);
+      aplicarCarrito(data.misReservas, data.segundosRestantes);
     } catch (err) {
       console.error('Error cargando mapa:', err);
+      mostrarMensaje(mensajeDeError(err, 'No se pudo cargar el mapa del evento.'), 'error');
     }
   };
 
+  // El mapa se refresca cada pocos segundos para ver lo que reservan o compran los demás.
+  useEffect(() => {
+    if (!eventoSeleccionado || activeTab !== 'b2c') return;
+    const id = window.setInterval(() => {
+      if (!document.hidden && !checkoutAbierto) cargarMapa(eventoSeleccionado.id);
+    }, 8000);
+    return () => window.clearInterval(id);
+  }, [eventoSeleccionado?.id, activeTab, checkoutAbierto]);
+
   const cargarReporte = async (eventoId: number) => {
+    const u = usuarioRef.current;
+    if (!u || !(u.rol === 'SUPER_ADMIN' || (u.rol === 'PROMOTOR' && u.permisos?.includes('verReportes')))) return;
     try {
       const [rep, pyg] = await Promise.all([
         obtenerReporteLiquidacion(eventoId),
@@ -191,187 +274,130 @@ export default function App() {
     }
   };
 
-  // Temporizador de Bloqueo Temporal de 10 minutos (SeatLock)
+  // Cuenta atrás de la reserva (el servidor libera los asientos por su cuenta al caducar)
   useEffect(() => {
     if (tiempoRestante > 0) {
       // Alerta Push cuando restan 2 minutos (120 segundos)
-      if (
-        tiempoRestante === 120 &&
-        !avisoExpiracionEmitido.current &&
-        eventoSeleccionado &&
-        asientosSeleccionados.length > 0
-      ) {
+      if (tiempoRestante === 120 && !avisoExpiracionEmitido.current && eventoSeleccionado && asientosSeleccionados.length > 0) {
         avisoExpiracionEmitido.current = true;
-        notificarAsientoExpirando(
-          eventoSeleccionado.nombre,
-          asientosSeleccionados.map((a) => a.numero),
-          120
-        );
+        notificarAsientoExpirando(eventoSeleccionado.nombre, asientosSeleccionados.map((a) => a.numero), 120);
       }
-
       timerRef.current = setInterval(() => {
-        setTiempoRestante((prev) => prev - 1);
+        setTiempoRestante((prev) => Math.max(0, prev - 1));
       }, 1000);
     } else if (tiempoRestante === 0 && asientosSeleccionados.length > 0) {
-      // Liberar asientos por expiración en el backend y emitir Push API
-      liberarAsientos(asientosSeleccionados.map((a) => a.id));
-      notificarAsientoLiberado(
-        eventoSeleccionado?.nombre || 'Evento',
-        asientosSeleccionados.map((a) => a.numero)
-      );
+      notificarAsientoLiberado(eventoSeleccionado?.nombre || 'Evento', asientosSeleccionados.map((a) => a.numero));
       setAsientosSeleccionados([]);
       avisoExpiracionEmitido.current = false;
-      mostrarMensaje('⏱️ El tiempo de reserva de 10 minutos ha expirado. Asientos liberados.', 'error');
-      if (eventoSeleccionado) {
-        cargarMapa(eventoSeleccionado.id);
-      }
+      setCheckoutAbierto(false);
+      mostrarMensaje('⏱️ El tiempo de reserva ha expirado. Los asientos se han liberado.', 'error');
+      if (eventoSeleccionado) cargarMapa(eventoSeleccionado.id);
     }
     return () => clearInterval(timerRef.current);
   }, [tiempoRestante, asientosSeleccionados, eventoSeleccionado]);
 
-  // Selección y deselección de asientos en tiempo real
+  // Selección y deselección de asientos: cada clic se confirma en el servidor
   const handleToggleAsiento = async (asiento: AsientoItem) => {
-    const yaSeleccionado = asientosSeleccionados.some((a) => a.id === asiento.id);
-
-    if (yaSeleccionado) {
-      const nuevos = asientosSeleccionados.filter((a) => a.id !== asiento.id);
-      await liberarAsientos([asiento.id]);
-      setAsientosSeleccionados(nuevos);
-      if (nuevos.length === 0) setTiempoRestante(0);
-      if (eventoSeleccionado) cargarMapa(eventoSeleccionado.id);
-    } else {
-      if (asientosSeleccionados.length >= 8) {
-        mostrarMensaje('Máximo 8 asientos permitidos por compra para evitar reventa.', 'error');
-        return;
-      }
-      try {
-        await bloquearAsientos([asiento.id], usuario ? `user-${usuario.id}` : 'guest-b2c');
-        const nuevos = [...asientosSeleccionados, asiento];
-        setAsientosSeleccionados(nuevos);
-        if (tiempoRestante === 0) {
-          setTiempoRestante(600); // 10 minutos
-          avisoExpiracionEmitido.current = false;
-          if (eventoSeleccionado) {
-            notificarAsientoReservado(eventoSeleccionado.nombre, [asiento.numero], 600);
-          }
-        }
-        if (eventoSeleccionado) cargarMapa(eventoSeleccionado.id);
-      } catch (err: any) {
-        mostrarMensaje(err?.message || 'El asiento no está disponible', 'error');
-      }
-    }
-  };
-
-  // Asistente de Selección Automática ("Buscar las mejores N entradas juntas")
-  const handleAutoSeleccionar = async () => {
-    if (!mapaActual || !mapaActual.filas || !eventoSeleccionado) return;
-    const candidatos: AsientoItem[] = [];
-
-    for (const fila of mapaActual.filas) {
-      for (let i = 0; i < fila.asientos; i++) {
-        const id = `${fila.id}-${i + 1}`;
-        if (!idsVendidos.includes(id) && !idsBloqueados.includes(id)) {
-          candidatos.push({
-            id,
-            numero: `${fila.nombre} - Butaca ${i + 1}`,
-            tipo: 'FILA',
-            precioBase: fila.precioBase,
-            filaNombre: fila.nombre,
-          });
-          if (candidatos.length === Number(cantidadAutoSelect)) break;
-        }
-      }
-      if (candidatos.length === Number(cantidadAutoSelect)) break;
-    }
-
-    if (candidatos.length > 0) {
-      try {
-        await bloquearAsientos(
-          candidatos.map((c) => c.id),
-          usuario ? `user-${usuario.id}` : 'guest-b2c'
-        );
-        setAsientosSeleccionados(candidatos);
-        setTiempoRestante(600);
-        avisoExpiracionEmitido.current = false;
-        notificarAsientoReservado(
-          eventoSeleccionado.nombre,
-          candidatos.map((c) => c.numero),
-          600
-        );
-        mostrarMensaje(
-          `¡${candidatos.length} mejores entradas seleccionadas y reservadas por 10 minutos!`
-        );
-        cargarMapa(eventoSeleccionado.id);
-      } catch (err: any) {
-        mostrarMensaje('No se pudieron reservar los asientos automáticos', 'error');
-      }
-    } else {
-      mostrarMensaje('No hay suficientes asientos contiguos disponibles', 'error');
-    }
-  };
-
-  // Procesamiento de Compra Stripe
-  const handleProcesarCompraStripe = async (datos: {
-    email: string;
-    telefono: string;
-    stripePaymentToken: string;
-  }) => {
     if (!eventoSeleccionado) return;
-
-    const res = await comprarTickets({
-      eventoId: eventoSeleccionado.id,
-      asientos: asientosSeleccionados.map((a) => ({
-        id: a.id,
-        numero: a.numero,
-        precioBase: a.precioBase,
-      })),
-      compradorEmail: datos.email,
-      telefono: datos.telefono,
-      stripePaymentToken: datos.stripePaymentToken,
-    });
-
-    if (res.ok) {
-      setAsientosSeleccionados([]);
-      setTiempoRestante(0);
-      setCheckoutAbierto(false);
-      cargarMapa(eventoSeleccionado.id);
-      cargarReporte(eventoSeleccionado.id);
-
-      const tks = await obtenerMisTickets();
-      setTicketsComprados(tks);
-
-      if (res.tickets.length > 0) {
-        setTicketModal(res.tickets[0]);
-      }
-
-      notificarCompraConfirmada(
-        eventoSeleccionado.nombre,
-        res.tickets.map((t) => t.asientoNumero),
-        res.tickets.reduce((acc, t) => acc + (t.desgloseFinanciero?.precioTotal || 0), 0),
-        eventoSeleccionado.moneda
-      );
-      avisoExpiracionEmitido.current = false;
-
-      mostrarMensaje('¡Pago procesado con éxito por Stripe! Boletos digitales generados.');
-      setActiveTab('tickets');
-    }
-  };
-
-  // Manejo de Login
-  const handleLoginSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+    const eventoId = eventoSeleccionado.id;
+    const yaSeleccionado = asientosSeleccionados.some((a) => a.id === asiento.id);
     try {
-      const res = await login({ email: emailLogin });
-      setUsuario(res.usuario);
-      mostrarMensaje(`Bienvenido, ${res.usuario.nombre}`);
-    } catch {
-      mostrarMensaje('Credenciales inválidas', 'error');
+      if (yaSeleccionado) {
+        const r = await liberarAsientos(eventoId, [asiento.id]);
+        aplicarCarrito(r.items, r.segundosRestantes);
+      } else {
+        const maximo = config?.maxEntradas ?? 8;
+        if (asientosSeleccionados.length >= maximo) {
+          mostrarMensaje(`Máximo ${maximo} entradas por compra.`, 'error');
+          return;
+        }
+        const primera = asientosSeleccionados.length === 0;
+        const r = await reservarAsientos(eventoId, [asiento.id]);
+        aplicarCarrito(r.items, r.segundosRestantes);
+        if (primera) {
+          avisoExpiracionEmitido.current = false;
+          notificarAsientoReservado(eventoSeleccionado.nombre, [asiento.numero], r.segundosRestantes);
+        }
+      }
+    } catch (err) {
+      mostrarMensaje(mensajeDeError(err, 'El asiento no está disponible'), 'error');
+    } finally {
+      cargarMapa(eventoId);
     }
   };
 
-  const handleLogout = () => {
-    logout();
+  const handleQuitarDelCarrito = (a: AsientoItem) => {
+    handleToggleAsiento(a);
+  };
+
+  const handleVaciarCarrito = async () => {
+    if (!eventoSeleccionado) return;
+    try {
+      await liberarTodosLosAsientos(eventoSeleccionado.id);
+    } catch (err) {
+      mostrarMensaje(mensajeDeError(err), 'error');
+    }
+    setAsientosSeleccionados([]);
+    setTiempoRestante(0);
+    cargarMapa(eventoSeleccionado.id);
+  };
+
+  // Tras una compra completada: refresca todo y enseña las entradas
+  const finalizarCompra = async (tickets: Ticket[]) => {
+    if (!eventoSeleccionado) return;
+    setAsientosSeleccionados([]);
+    setTiempoRestante(0);
+    setCheckoutAbierto(false);
+    avisoExpiracionEmitido.current = false;
+    cargarMapa(eventoSeleccionado.id);
+    cargarReporte(eventoSeleccionado.id);
+    try {
+      setTicketsComprados(await obtenerMisTickets());
+    } catch {
+      setTicketsComprados(tickets);
+    }
+    if (tickets.length > 0) setTicketModal(tickets[0]);
+    notificarCompraConfirmada(
+      eventoSeleccionado.nombre,
+      tickets.map((t) => t.asientoNumero),
+      tickets.reduce((acc, t) => acc + (t.desgloseFinanciero?.precioTotal || 0), 0),
+      eventoSeleccionado.moneda
+    );
+    mostrarMensaje(config?.pagos === 'demo' ? 'Compra de prueba completada. Te hemos enviado las entradas de prueba.' : '¡Pago confirmado! Te hemos enviado las entradas por email.');
+    setActiveTab('tickets');
+  };
+
+  // Pago: el servidor calcula el importe y, con Stripe, devuelve la página de pago a la que redirigimos
+  const handlePagar = async (datos: DatosContacto) => {
+    if (!eventoSeleccionado) return;
+    const res = await iniciarCheckout({
+      eventoId: eventoSeleccionado.id,
+      nombre: datos.nombre,
+      email: datos.email,
+      telefono: datos.telefono || undefined,
+      whatsappOptIn: datos.whatsappOptIn,
+      aceptaCondiciones: datos.aceptaCondiciones,
+    });
+    if (res.modo === 'stripe' && res.url) {
+      window.location.assign(res.url);
+      return new Promise<void>(() => {}); // la página se va a Stripe: no hay nada más que hacer aquí
+    }
+    await finalizarCompra(res.tickets ?? []);
+  };
+
+  const handleLoginExitoso = (u: Usuario) => {
+    setUsuario(u);
+    setLoginAbierto(false);
+    mostrarMensaje(`Bienvenido, ${u.nombre}`);
+    setActiveTab(u.rol === 'VALIDADOR' ? 'scanner' : 'events');
+  };
+
+  const handleLogout = async () => {
+    await logout();
     setUsuario(null);
+    setReporteLiquidacion(null);
+    setReportePyG(null);
+    setActiveTab('b2c');
     mostrarMensaje('Sesión cerrada');
   };
 
@@ -405,7 +431,7 @@ export default function App() {
       )}
 
       {/* Navbar Superior */}
-      {promotorActivo && (
+      {(
         <div className="w-full max-w-6xl">
           <Navbar
             usuario={usuario}
@@ -425,14 +451,7 @@ export default function App() {
               }
             }}
             ticketsCount={ticketsComprados.length}
-            onCambiarRol={(nuevoRol) => {
-              if (usuario) {
-                const act: Usuario = { ...usuario, rol: nuevoRol };
-                setUsuario(act);
-                localStorage.setItem('eurotickets_user', JSON.stringify(act));
-                mostrarMensaje(`Rol cambiado a: ${nuevoRol}`);
-              }
-            }}
+            onAbrirLogin={() => setLoginAbierto(true)}
             unreadNotifCount={unreadNotifCount}
             onAbrirNotificaciones={() => setModalNotificacionesAbierto(true)}
           />
@@ -477,93 +496,27 @@ export default function App() {
         </div>
       )}
 
-      {/* Login Screen si no ha iniciado sesión */}
-      {!usuario ? (
-        <div className="w-full max-w-md my-auto glass-panel rounded-3xl p-8 space-y-6 shadow-2xl">
-          <div className="text-center space-y-2">
-            <div className="w-14 h-14 rounded-3xl bg-indigo-600/20 border border-indigo-400/40 flex items-center justify-center text-indigo-400 mx-auto">
-              <TicketIcon className="w-7 h-7" />
-            </div>
-            <h2 className="text-2xl font-black text-white">EuroTickets Pro</h2>
-            <p className="text-xs text-slate-400">
-              Plataforma SaaS Marca Blanca de Boletería Enterprise
-            </p>
-          </div>
-
-          <form onSubmit={handleLoginSubmit} className="space-y-4">
-            <div>
-              <label className="text-[10px] uppercase font-bold text-slate-400 block mb-1">
-                Correo Electrónico
-              </label>
-              <input
-                type="email"
-                value={emailLogin}
-                onChange={(e) => setEmailLogin(e.target.value)}
-                className="w-full bg-slate-950/80 border border-white/10 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500"
-                required
-              />
-            </div>
-            <div>
-              <label className="text-[10px] uppercase font-bold text-slate-400 block mb-1">
-                Contraseña
-              </label>
-              <input
-                type="password"
-                value={passwordLogin}
-                onChange={(e) => setPasswordLogin(e.target.value)}
-                className="w-full bg-slate-950/80 border border-white/10 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500"
-                required
-              />
-            </div>
-            <button
-              type="submit"
-              className="w-full py-3.5 rounded-xl bg-gradient-to-r from-indigo-600 via-indigo-500 to-purple-600 text-white font-bold text-xs shadow-lg shadow-indigo-500/25 transition cursor-pointer"
-            >
-              Iniciar Sesión en la Plataforma
-            </button>
-          </form>
-
-          {/* Accesos Rápidos Demo */}
-          <div className="pt-2 border-t border-white/10 space-y-2">
-            <span className="text-[10px] uppercase font-bold text-slate-400 block text-center">
-              Perfiles de Prueba Rápidos:
-            </span>
-            <div className="grid grid-cols-2 gap-2 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setEmailLogin('admin@eurotickets.com')}
-                className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 font-bold border border-white/5 text-left"
-              >
-                Super Admin
-              </button>
-              <button
-                type="button"
-                onClick={() => setEmailLogin('promotor@livenation.es')}
-                className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-indigo-300 font-bold border border-white/5 text-left"
-              >
-                Promotor España
-              </button>
-              <button
-                type="button"
-                onClick={() => setEmailLogin('validador@puerta.com')}
-                className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-emerald-300 font-bold border border-white/5 text-left"
-              >
-                Staff de Puerta
-              </button>
-              <button
-                type="button"
-                onClick={() => setEmailLogin('fan@eurotickets.com')}
-                className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-amber-300 font-bold border border-white/5 text-left"
-              >
-                Fan Comprador
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : (
+      {(
         <main className="w-full max-w-6xl space-y-6">
+          {/* Estados sin evento */}
+          {activeTab === 'b2c' && cargando && (
+            <div className="glass-panel rounded-3xl p-12 text-center text-sm text-slate-400" role="status">Cargando la cartelera…</div>
+          )}
+          {activeTab === 'b2c' && !cargando && !eventoSeleccionado && (
+            <div className="glass-panel rounded-3xl p-12 text-center space-y-3">
+              <TicketIcon className="w-12 h-12 text-slate-600 mx-auto" />
+              <h3 className="text-lg font-bold text-white">Todavía no hay eventos a la venta</h3>
+              <p className="text-xs text-slate-400">Vuelve pronto: publicaremos nuevas fechas en esta página.</p>
+              {!usuario && (
+                <button onClick={() => setLoginAbierto(true)} className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs transition cursor-pointer">
+                  Acceso del personal
+                </button>
+              )}
+            </div>
+          )}
+
           {/* TAB 1: PORTAL FAN B2C */}
-          {activeTab === 'b2c' && eventoSeleccionado && mapaActual && promotorActivo && (
+          {activeTab === 'b2c' && eventoSeleccionado && mapaActual && (
             <div className="space-y-6">
               {/* Banner Hero del Evento con Liquid Glass VisionOS */}
               <div className="relative overflow-hidden rounded-3xl border border-white/10 shadow-2xl h-72 md:h-84 flex items-end p-6 md:p-8">
@@ -582,12 +535,6 @@ export default function App() {
                     <span className="text-[10px] font-bold uppercase bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-3 py-1 rounded-full backdrop-blur-md">
                       Moneda: {eventoSeleccionado.moneda}
                     </span>
-                    <button
-                      onClick={() => setMostrarFilaVirtual(true)}
-                      className="text-[10px] font-bold bg-white/10 hover:bg-white/20 text-white px-3 py-1 rounded-full border border-white/20 backdrop-blur-md transition flex items-center gap-1"
-                    >
-                      <Users className="w-3 h-3" /> Simular Fila Virtual Sold-Out
-                    </button>
                   </div>
 
                   <h2 className="text-3xl md:text-5xl font-black text-white tracking-tight">
@@ -614,8 +561,21 @@ export default function App() {
                   {eventos.map((ev) => (
                     <button
                       key={ev.id}
-                      onClick={() => {
+                      onClick={async () => {
+                        if (ev.id === eventoSeleccionado.id) return;
+                        if (asientosSeleccionados.length > 0) {
+                          try {
+                            await liberarTodosLosAsientos(eventoSeleccionado.id);
+                          } catch {
+                            /* si falla, la reserva caduca sola */
+                          }
+                        }
+                        setAsientosSeleccionados([]);
+                        setTiempoRestante(0);
+                        setDiaFeriaActivo(1);
                         setEventoSeleccionado(ev);
+                        const prom = promotores.find((p) => p.id === ev.promotorId);
+                        if (prom) setPromotorActivo(prom);
                         cargarMapa(ev.id);
                         cargarReporte(ev.id);
                         mostrarMensaje(`Mostrando mapa interactivo de: ${ev.nombre}`);
@@ -651,27 +611,16 @@ export default function App() {
                 diaFeria={diaFeriaActivo}
                 onAplicarSugerencia={async (asientos) => {
                   try {
-                    await bloquearAsientos(
-                      asientos.map((a) => a.id),
-                      usuario ? `user-${usuario.id}` : 'guest-b2c'
-                    );
-                    setAsientosSeleccionados(asientos);
-                    setTiempoRestante(600);
+                    await liberarTodosLosAsientos(eventoSeleccionado.id);
+                    const r = await reservarAsientos(eventoSeleccionado.id, asientos.map((a) => a.id));
+                    aplicarCarrito(r.items, r.segundosRestantes);
                     avisoExpiracionEmitido.current = false;
-                    notificarAsientoReservado(
-                      eventoSeleccionado.nombre,
-                      asientos.map((c) => c.numero),
-                      600
-                    );
+                    notificarAsientoReservado(eventoSeleccionado.nombre, asientos.map((c) => c.numero), r.segundosRestantes);
+                    mostrarMensaje(`¡${asientos.length} entradas reservadas para ti durante ${config?.holdMinutos ?? 10} minutos!`);
+                  } catch (err) {
+                    mostrarMensaje(mensajeDeError(err, 'No se pudieron reservar los asientos sugeridos'), 'error');
+                  } finally {
                     cargarMapa(eventoSeleccionado.id);
-                    mostrarMensaje(
-                      `¡${asientos.length} mejores entradas seleccionadas y reservadas por 10 minutos!`
-                    );
-                  } catch (err: any) {
-                    mostrarMensaje(
-                      err?.message || 'No se pudieron reservar los asientos sugeridos',
-                      'error'
-                    );
                   }
                 }}
               />
@@ -680,10 +629,10 @@ export default function App() {
                   <div>
                     <h3 className="text-xs font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1.5">
                       <Clock className="w-4 h-4 text-amber-400" />
-                      Temporizador Anti-Doble Venta (SeatLock)
+                      Tiempo de reserva de tus asientos
                     </h3>
                     <p className="text-[11px] text-slate-400">
-                      Reserva atómica exclusiva en servidor por 10 minutos
+                      Reservados en exclusiva para ti mientras dura la cuenta atrás
                     </p>
                   </div>
                   <span
@@ -703,7 +652,7 @@ export default function App() {
                     Plano del Recinto y Mapa de Asientos
                   </h3>
                   <span className="text-xs text-slate-400">
-                    Haz clic en una butaca para agregarla al carrito
+                    Elige tus localidades en el plano
                   </span>
                 </div>
 
@@ -716,13 +665,23 @@ export default function App() {
                   onToggleAsiento={handleToggleAsiento}
                   diaFeriaSeleccionado={diaFeriaActivo}
                   onCambiarDiaFeria={(dia) => setDiaFeriaActivo(dia)}
+                  disponibilidadZonas={disponibilidadZonas}
+                  ventaAbierta={ventaAbierta}
                 />
               </div>
 
               {/* Barra Flotante de Carrito & Checkout */}
               {asientosSeleccionados.length > 0 && (
                 <div className="fixed bottom-4 inset-x-4 md:inset-x-auto md:w-[680px] md:left-1/2 md:-translate-x-1/2 z-40 p-4 rounded-3xl bg-slate-900/95 backdrop-blur-2xl border border-indigo-500/40 shadow-[0_10px_40px_rgba(0,0,0,0.7)] flex flex-col sm:flex-row justify-between items-center gap-4 animate-in slide-in-from-bottom-6">
-                  <div>
+                  <div className="min-w-0 w-full sm:w-auto">
+                    <div className="flex flex-wrap gap-1.5 mb-2 max-h-16 overflow-y-auto">
+                      {asientosSeleccionados.map((a) => (
+                        <span key={a.id} className="inline-flex items-center gap-1 text-[10px] font-semibold bg-white/5 border border-white/10 rounded-full pl-2 pr-1 py-0.5 text-slate-200">
+                          <span className="truncate max-w-[10rem]">{a.numero}</span>
+                          <button onClick={() => handleQuitarDelCarrito(a)} className="w-4 h-4 rounded-full hover:bg-rose-500/30 text-slate-400 hover:text-white leading-none cursor-pointer" aria-label={`Quitar ${a.numero}`}>×</button>
+                        </span>
+                      ))}
+                    </div>
                     <div className="flex items-center gap-2">
                       <span className="text-[10px] font-black uppercase tracking-wider text-indigo-400 bg-indigo-500/10 px-2 py-0.5 rounded-full border border-indigo-500/20">
                         {asientosSeleccionados.length} entradas reservadas
@@ -732,18 +691,13 @@ export default function App() {
                       </span>
                     </div>
                     <span className="text-sm font-bold text-white block mt-0.5">
-                      Subtotal: {subtotalBase.toFixed(2)} {eventoSeleccionado.moneda}
+                      Entradas: {subtotalBase.toFixed(2)} {eventoSeleccionado.moneda} <span className="text-[10px] font-normal text-slate-400">(+ impuestos y gastos al pagar)</span>
                     </span>
                   </div>
 
                   <div className="flex items-center gap-3 w-full sm:w-auto">
                     <button
-                      onClick={async () => {
-                        await liberarAsientos(asientosSeleccionados.map((a) => a.id));
-                        setAsientosSeleccionados([]);
-                        setTiempoRestante(0);
-                        cargarMapa(eventoSeleccionado.id);
-                      }}
+                      onClick={handleVaciarCarrito}
                       className="px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-bold transition"
                     >
                       Vaciar
@@ -753,7 +707,7 @@ export default function App() {
                       className="flex-1 sm:flex-initial px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs shadow-lg shadow-emerald-500/30 transition flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <ShoppingCart className="w-4 h-4" />
-                      <span>Proceder al Pago con Stripe</span>
+                      <span>{config?.pagos === 'demo' ? 'Continuar (modo prueba)' : 'Ir al pago'}</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -762,18 +716,19 @@ export default function App() {
             </div>
           )}
 
-          {/* CONTROL DE ACCESO SUPERADMIN (ESCENARIO 1) */}
-          {['events', 'studio', 'settlement', 'analytics', 'promoters'].includes(activeTab) &&
-            usuario?.rol !== 'SUPER_ADMIN' && (
-              <SuperAdminLoginModal
-                onLoginExitoso={(adminUser) => {
-                  setUsuario(adminUser);
-                  localStorage.setItem('eurotickets_user', JSON.stringify(adminUser));
-                  mostrarMensaje('¡Autenticado con éxito en el Backend como Super Administrador!');
-                }}
-                onCancelar={() => setActiveTab('b2c')}
-              />
-            )}
+          {/* Acceso del personal: la comprobación real la hace el servidor en cada petición */}
+          {((['events', 'studio', 'settlement', 'analytics', 'promoters'].includes(activeTab) && !(usuario && ['SUPER_ADMIN', 'PROMOTOR'].includes(usuario.rol))) ||
+            (activeTab === 'scanner' && !(usuario && ['SUPER_ADMIN', 'PROMOTOR', 'VALIDADOR'].includes(usuario.rol)))) && (
+            <div className="glass-panel rounded-3xl p-10 text-center space-y-3">
+              <ShieldAlert className="w-10 h-10 text-indigo-400 mx-auto" />
+              <h3 className="text-lg font-bold text-white">Zona reservada al personal</h3>
+              <p className="text-xs text-slate-400">Inicia sesión con tu cuenta de administración, promotor o control de acceso.</p>
+              <div className="flex justify-center gap-2">
+                <button onClick={() => setLoginAbierto(true)} className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs transition cursor-pointer">Iniciar sesión</button>
+                <button onClick={() => setActiveTab('b2c')} className="px-5 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 font-bold text-xs transition cursor-pointer">Volver a la cartelera</button>
+              </div>
+            </div>
+          )}
 
           {/* TAB 2: SEATMAP STUDIO */}
           {activeTab === 'studio' && eventoSeleccionado && mapaActual && (
@@ -781,29 +736,40 @@ export default function App() {
               evento={eventoSeleccionado}
               mapaActual={mapaActual}
               onGuardar={async (nuevoMapa) => {
-                await guardarConfiguracionMapa(eventoSeleccionado.id, nuevoMapa);
-                cargarMapa(eventoSeleccionado.id);
-                mostrarMensaje('¡Plano del recinto actualizado en el backend con éxito!');
+                try {
+                  await guardarConfiguracionMapa(eventoSeleccionado.id, nuevoMapa);
+                  await cargarMapa(eventoSeleccionado.id);
+                  mostrarMensaje('¡Plano del recinto guardado!');
+                } catch (err) {
+                  mostrarMensaje(mensajeDeError(err, 'No se pudo guardar el plano.'), 'error');
+                }
               }}
               onActualizarEvento={async (cambios) => {
-                const actualizado = { ...eventoSeleccionado, ...cambios };
-                setEventoSeleccionado(actualizado);
-                setEventos(eventos.map((e) => (e.id === actualizado.id ? actualizado : e)));
-                mostrarMensaje('¡Configuración de tipo de evento y jornadas actualizada!');
+                try {
+                  const actualizado = await actualizarEvento(eventoSeleccionado.id, cambios);
+                  setEventoSeleccionado(actualizado);
+                  setEventos(eventos.map((e) => (e.id === actualizado.id ? actualizado : e)));
+                  mostrarMensaje('¡Configuración de tipo de evento y jornadas actualizada!');
+                } catch (err) {
+                  mostrarMensaje(mensajeDeError(err, 'No se pudo actualizar el evento.'), 'error');
+                }
               }}
               onCambiarTab={(tab) => setActiveTab(tab)}
             />
           )}
 
           {/* TAB 3: ESCÁNER EN PUERTA CON CÁMARA (5S COOLDOWN) */}
-          {activeTab === 'scanner' && eventoSeleccionado && (
+          {activeTab === 'scanner' && eventoSeleccionado && usuario && ['SUPER_ADMIN', 'PROMOTOR', 'VALIDADOR'].includes(usuario.rol) && (
             <GateScanner
               evento={eventoSeleccionado}
-              tickets={ticketsComprados}
+              tickets={ticketsStaff}
               onValidarTicket={async (codigo) => {
-                const res = await validarTicketEnPuerta(codigo);
-                const tks = await obtenerMisTickets();
-                setTicketsComprados(tks);
+                const res = await validarTicketEnPuerta(codigo, eventoSeleccionado.id);
+                try {
+                  setTicketsStaff(await obtenerTicketsStaff());
+                } catch {
+                  /* el aforo se actualizará en la siguiente lectura */
+                }
                 return res;
               }}
             />
@@ -827,7 +793,7 @@ export default function App() {
                     Billetera Digital de Entradas
                   </h2>
                   <p className="text-xs text-slate-400 mt-1">
-                    Boletos con código dinámico SafeTix y soporte para Apple Wallet / Google Wallet.
+                    Descarga tus entradas en PDF con QR o envíalas por email y WhatsApp.
                   </p>
                 </div>
                 <span className="px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 text-xs font-bold border border-indigo-500/30">
@@ -840,7 +806,7 @@ export default function App() {
                   <TicketIcon className="w-12 h-12 text-slate-600 mx-auto" />
                   <h4 className="text-base font-bold text-slate-300">No tienes entradas aún</h4>
                   <p className="text-xs text-slate-500">
-                    Selecciona tus asientos en el Portal Fan B2C y completa la compra.
+                    Elige tus asientos en el plano y completa la compra. Si ya compraste, abre el enlace del email de confirmación.
                   </p>
                   <button
                     onClick={() => setActiveTab('b2c')}
@@ -894,7 +860,7 @@ export default function App() {
                         className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs transition flex items-center justify-center gap-2"
                       >
                         <TicketIcon className="w-4 h-4" />
-                        <span>Ver Pase SafeTix / Descargar</span>
+                        <span>Ver entrada / Descargar PDF</span>
                       </button>
                     </div>
                   ))}
@@ -908,9 +874,13 @@ export default function App() {
             <PromotersManager
               promotores={promotores}
               onCrearPromotor={async (datos) => {
-                const nuevo = await crearEmpresario(datos);
-                setPromotores([...promotores, nuevo]);
-                mostrarMensaje('¡Promotor guardado correctamente!');
+                try {
+                  const nuevo = await crearEmpresario(datos);
+                  setPromotores([...promotores, nuevo]);
+                  mostrarMensaje('¡Promotor guardado correctamente!');
+                } catch (err) {
+                  mostrarMensaje(mensajeDeError(err, 'No se pudo guardar el promotor.'), 'error');
+                }
               }}
             />
           )}
@@ -920,18 +890,27 @@ export default function App() {
             <EventManager
               eventos={eventos}
               promotores={promotores}
-              onCrearEvento={async (datos) => {
-                const nuevo = await crearEvento(datos);
-                setEventos([nuevo, ...eventos]);
-                setEventoSeleccionado(nuevo);
-                cargarMapa(nuevo.id);
-                cargarReporte(nuevo.id);
-                mostrarMensaje('¡Evento publicado con ficha PULEP!');
+              onCrearEvento={async (datos, mapa) => {
+                try {
+                  const nuevo = await crearEvento(datos);
+                  if (mapa) await guardarConfiguracionMapa(nuevo.id, mapa);
+                  setEventos([nuevo, ...eventos]);
+                  setEventoSeleccionado(nuevo);
+                  cargarMapa(nuevo.id);
+                  cargarReporte(nuevo.id);
+                  mostrarMensaje('¡Evento publicado!');
+                } catch (err) {
+                  mostrarMensaje(mensajeDeError(err, 'No se pudo crear el evento.'), 'error');
+                }
               }}
               onEliminarEvento={async (id) => {
-                await eliminarEvento(id);
-                setEventos(eventos.filter((e) => e.id !== id));
-                mostrarMensaje('Evento eliminado');
+                try {
+                  await eliminarEvento(id);
+                  setEventos(eventos.filter((e) => e.id !== id));
+                  mostrarMensaje('Evento eliminado');
+                } catch (err) {
+                  mostrarMensaje(mensajeDeError(err, 'No se pudo eliminar el evento.'), 'error');
+                }
               }}
               onSeleccionarEvento={(ev) => {
                 setEventoSeleccionado(ev);
@@ -950,7 +929,7 @@ export default function App() {
               evento={eventoSeleccionado}
               eventos={eventos}
               promotores={promotores}
-              tickets={ticketsComprados}
+              tickets={ticketsStaff}
               mapa={mapaActual}
               reportePyG={reportePyG}
               onCambiarEvento={(id) => {
@@ -965,38 +944,27 @@ export default function App() {
             />
           )}
 
-          {/* TAB 8: DESCARGA Y GUÍA GODADDY */}
-          {activeTab === 'godaddy' && <GoDaddyDeployment />}
         </main>
       )}
 
-      {/* Modal de Checkout Stripe */}
-      {checkoutAbierto && eventoSeleccionado && promotorActivo && (
+      {/* Modal de pago */}
+      {checkoutAbierto && eventoSeleccionado && (
         <CheckoutModal
           evento={eventoSeleccionado}
-          promotor={promotorActivo}
           asientos={asientosSeleccionados}
           tiempoRestante={tiempoRestante}
+          config={config}
           onCerrar={() => setCheckoutAbierto(false)}
-          onProcesarPago={handleProcesarCompraStripe}
+          onPagar={handlePagar}
         />
       )}
 
-      {/* Modal de Ticket Pass SafeTix / QR */}
+      {/* Acceso del personal */}
+      {loginAbierto && <LoginModal onLogin={handleLoginExitoso} onCerrar={() => setLoginAbierto(false)} />}
+
+      {/* Entrada digital con QR */}
       {ticketModal && (
         <TicketPassModal ticket={ticketModal} onCerrar={() => setTicketModal(null)} />
-      )}
-
-      {/* Modal de Fila Virtual de Espera */}
-      {mostrarFilaVirtual && eventoSeleccionado && (
-        <VirtualQueueModal
-          eventoNombre={eventoSeleccionado.nombre}
-          onTurnoLlegado={() => {
-            setMostrarFilaVirtual(false);
-            mostrarMensaje('¡Turno alcanzado! Ya puedes seleccionar tus entradas.');
-          }}
-          onCancelar={() => setMostrarFilaVirtual(false)}
-        />
       )}
 
       {/* Modal del Centro de Notificaciones Push API */}

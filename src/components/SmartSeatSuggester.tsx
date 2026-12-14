@@ -1,6 +1,21 @@
 import React, { useState } from 'react';
 import { Evento, MapaRecinto, AsientoItem } from '../types';
 import { Sparkles, Users, Crown, Zap, DollarSign, Coffee, Check, ArrowRight } from 'lucide-react';
+import { unidadesFijas, zonasVendibles, resolverUnidad, sufijoDia, Unidad } from '../../shared/unidades.js';
+
+const aItem = (u: Unidad): AsientoItem => ({
+  id: u.id,
+  numero: u.numero,
+  tipo: u.tipo,
+  precioBase: u.precioBase,
+  filaNombre: u.filaNombre,
+  mesaId: u.mesaId,
+  palcoId: u.palcoId,
+  zonaId: u.zonaId,
+  sillaIndex: u.sillaIndex,
+  diaFeria: u.diaFeria,
+  modoVenta: u.modoVenta,
+});
 
 interface SmartSeatSuggesterProps {
   evento: Evento;
@@ -24,157 +39,95 @@ export const SmartSeatSuggester: React.FC<SmartSeatSuggesterProps> = ({
   const [sugerenciaEncontrada, setSugerenciaEncontrada] = useState<AsientoItem[] | null>(null);
   const [mensajeResultado, setMensajeResultado] = useState('');
 
-  const getSeatId = (baseId: string) => {
-    return evento.tipoEvento === 'FERIA_MULTIDIA' ? `${baseId}-D${diaFeria}` : baseId;
-  };
-
   const buscarSugerenciaInteligente = () => {
+    // Usa las mismas reglas de identificación y precio que el servidor (shared/unidades), así que lo sugerido siempre es reservable.
+    const dia = evento.tipoEvento === 'FERIA_MULTIDIA' ? diaFeria : 1;
+    const ocupados = new Set([...idsVendidos, ...idsBloqueados]);
+    const todas = unidadesFijas(evento, mapa, dia);
+    const libres = todas.filter((u) => !ocupados.has(u.id));
+    const indice = (u: Unidad) => u.sillaIndex ?? Number(/-(\d+)$/.exec(u.base)?.[1] ?? 0);
+
+    /** N unidades consecutivas dentro de un mismo grupo (fila, palco o mesa). */
+    const contiguas = (candidatas: Unidad[], clave: (u: Unidad) => string | undefined, n: number): Unidad[] => {
+      const grupos = new Map<string, Unidad[]>();
+      for (const u of candidatas) {
+        const k = clave(u);
+        if (k) (grupos.get(k) ?? grupos.set(k, []).get(k)!).push(u);
+      }
+      for (const lista of grupos.values()) {
+        lista.sort((a, b) => indice(a) - indice(b));
+        for (let i = 0; i + n <= lista.length; i++) {
+          const trozo = lista.slice(i, i + n);
+          if (trozo.every((u, k) => k === 0 || indice(u) === indice(trozo[k - 1]) + 1)) return trozo;
+        }
+      }
+      return [];
+    };
+
     let seleccion: AsientoItem[] = [];
+    const publicar = (items: AsientoItem[], mensaje: string) => {
+      setSugerenciaEncontrada(items);
+      setMensajeResultado(mensaje);
+    };
 
-    // 1. Preferencia FRONT STAGE / ZONA DE PIE
-    if (preferencia === 'FRONT_STAGE' && mapa.zonasDePie && mapa.zonasDePie.length > 0) {
-      const zona = mapa.zonasDePie[0];
-      for (let i = 0; i < cantidad; i++) {
-        const idGen = `ZP-${zona.id}-${Date.now().toString().slice(-4)}-${i + 1}`;
-        seleccion.push({
-          id: idGen,
-          numero: `${zona.nombre} (Entrada #${i + 1})`,
-          tipo: 'ZONA_PIE',
-          precioBase: zona.precioBase,
-          zonaId: zona.id,
-          diaFeria,
-        });
-      }
-      setSugerenciaEncontrada(seleccion);
-      setMensajeResultado(
-        `¡Encontramos ${cantidad} entradas de pie en ${zona.nombre} por ${zona.precioBase} ${evento.moneda} c/u!`
-      );
-      return;
-    }
-
-    // 2. Preferencia VIP / PALCOS
-    if (preferencia === 'VIP' && mapa.palcos && mapa.palcos.length > 0) {
-      for (const palco of mapa.palcos) {
-        const totalSillas = palco.capacidad + (palco.sillasAdicionales || 0);
-        const disponibles: number[] = [];
-
-        for (let s = 1; s <= totalSillas; s++) {
-          const sId = getSeatId(`${palco.id}-S${s}`);
-          if (!idsVendidos.includes(sId) && !idsBloqueados.includes(sId)) {
-            disponibles.push(s);
-          }
+    // 1. Zona de pie / Front Stage
+    if (preferencia === 'FRONT_STAGE') {
+      const zonas = zonasVendibles(mapa);
+      const zona = zonas.find((z) => !z.general) ?? zonas[0];
+      if (zona) {
+        const items: AsientoItem[] = [];
+        for (let k = 1; k <= zona.aforo && items.length < cantidad; k++) {
+          const u = resolverUnidad(evento, mapa, `ZP-${zona.id}:${k}${sufijoDia(evento, dia)}`);
+          if (u && !ocupados.has(u.id)) items.push(aItem(u));
         }
-
-        if (disponibles.length >= cantidad) {
-          const precioSilla =
-            palco.precioSillaIndividual || palco.precioPalcoBase / totalSillas;
-
-          seleccion = disponibles.slice(0, cantidad).map((sIdx) => ({
-            id: getSeatId(`${palco.id}-S${sIdx}`),
-            numero: `${palco.nombre} - Silla ${sIdx}`,
-            tipo: 'PALCO',
-            precioBase: Number(precioSilla.toFixed(2)),
-            palcoId: palco.id,
-            sillaIndex: sIdx,
-            diaFeria,
-            modoVenta: palco.modoVenta || 'INDIVIDUAL',
-          }));
-          break;
-        }
-      }
-
-      if (seleccion.length > 0) {
-        setSugerenciaEncontrada(seleccion);
-        setMensajeResultado(
-          `¡Encontramos ${cantidad} sillas exclusivas contiguas en ${seleccion[0].numero.split(' - ')[0]}!`
-        );
-        return;
+        if (items.length === cantidad) return publicar(items, `¡Encontramos ${cantidad} entradas de pie en ${zona.nombre} por ${zona.precio} ${evento.moneda} c/u!`);
       }
     }
 
-    // 3. Preferencia MESAS LOUNGE
-    if (preferencia === 'MESAS' && mapa.mesas && mapa.mesas.length > 0) {
-      for (const mesa of mapa.mesas) {
-        const disponibles: number[] = [];
-        for (let s = 1; s <= mesa.sillas; s++) {
-          const sId = getSeatId(`${mesa.id}-S${s}`);
-          if (!idsVendidos.includes(sId) && !idsBloqueados.includes(sId)) {
-            disponibles.push(s);
-          }
+    // 2. VIP / Palcos (por sillas, por parejas o palco completo)
+    if (preferencia === 'VIP') {
+      const palcos = [...(mapa.palcos ?? [])].sort((a, b) => b.precioPalcoBase - a.precioPalcoBase);
+      for (const palco of palcos) {
+        const delPalco = libres.filter((u) => u.palcoId === palco.id);
+        const modo = palco.modoVenta ?? 'COMPLETO';
+        let elegidas: Unidad[] = [];
+        if (modo === 'COMPLETO') {
+          if (palco.capacidad >= cantidad) elegidas = delPalco.slice(0, 1);
+        } else if (modo === 'PAREJAS') {
+          elegidas = contiguas(delPalco, (u) => u.palcoId, Math.ceil(cantidad / 2));
+        } else {
+          elegidas = contiguas(delPalco, (u) => u.palcoId, cantidad);
         }
-
-        if (disponibles.length >= cantidad) {
-          seleccion = disponibles.slice(0, cantidad).map((sIdx) => ({
-            id: getSeatId(`${mesa.id}-S${sIdx}`),
-            numero: `${mesa.nombre} - Silla ${sIdx}`,
-            tipo: 'MESA',
-            precioBase: mesa.precioSillaBase,
-            mesaId: mesa.id,
-            sillaIndex: sIdx,
-            diaFeria,
-          }));
-          break;
+        if (elegidas.length > 0) {
+          seleccion = elegidas.map(aItem);
+          return publicar(seleccion, `¡Encontramos ${cantidad} plazas exclusivas en ${palco.nombre}!`);
         }
-      }
-
-      if (seleccion.length > 0) {
-        setSugerenciaEncontrada(seleccion);
-        setMensajeResultado(
-          `¡Encontramos ${cantidad} sillas juntas en ${seleccion[0].numero.split(' - ')[0]}!`
-        );
-        return;
       }
     }
 
-    // 4. Búsqueda en Filas de Platea (Central o Económico)
-    if (mapa.filas && mapa.filas.length > 0) {
-      // Ordenar filas: si es económico por precio ascendente; si es central/vip por precio descendente
-      const filasOrdenadas = [...mapa.filas].sort((a, b) =>
-        preferencia === 'ECONOMICO' ? a.precioBase - b.precioBase : b.precioBase - a.precioBase
-      );
+    // 3. Mesas lounge (sillas contiguas)
+    if (preferencia === 'MESAS') {
+      const sillas = contiguas(libres.filter((u) => u.mesaId && u.parcial), (u) => u.mesaId, cantidad);
+      if (sillas.length > 0) return publicar(sillas.map(aItem), `¡Encontramos ${cantidad} sillas juntas en ${sillas[0].zona}!`);
+    }
 
-      for (const fila of filasOrdenadas) {
-        const disponibles: number[] = [];
-        for (let i = 1; i <= fila.asientos; i++) {
-          const sId = getSeatId(`${fila.id}-${i}`);
-          if (!idsVendidos.includes(sId) && !idsBloqueados.includes(sId)) {
-            disponibles.push(i);
-          }
-        }
-
-        // Buscar N asientos contiguos exactos
-        for (let i = 0; i <= disponibles.length - cantidad; i++) {
-          let contiguos = true;
-          for (let k = 0; k < cantidad - 1; k++) {
-            if (disponibles[i + k + 1] !== disponibles[i + k] + 1) {
-              contiguos = false;
-              break;
-            }
-          }
-          if (contiguos) {
-            const grupo = disponibles.slice(i, i + cantidad);
-            seleccion = grupo.map((seatNum) => ({
-              id: getSeatId(`${fila.id}-${seatNum}`),
-              numero: `${fila.nombre} - Butaca ${seatNum}`,
-              tipo: 'FILA',
-              precioBase: fila.precioBase,
-              filaNombre: fila.nombre,
-              diaFeria,
-            }));
-            break;
-          }
-        }
-
-        if (seleccion.length > 0) break;
+    // 4. Butacas de fila: central/VIP = más caras primero, económico = más baratas primero
+    const filas = libres.filter((u) => u.tipo === 'FILA');
+    const orden = [...new Set(filas.map((u) => u.filaNombre))].sort((a, b) => {
+      const pa = filas.find((u) => u.filaNombre === a)!.precioBase;
+      const pb = filas.find((u) => u.filaNombre === b)!.precioBase;
+      return preferencia === 'ECONOMICO' ? pa - pb : pb - pa;
+    });
+    for (const nombre of orden) {
+      const trozo = contiguas(filas.filter((u) => u.filaNombre === nombre), (u) => u.filaNombre, cantidad);
+      if (trozo.length > 0) {
+        seleccion = trozo.map(aItem);
+        break;
       }
     }
 
-    if (seleccion.length > 0) {
-      setSugerenciaEncontrada(seleccion);
-      setMensajeResultado(
-        `¡Encontramos ${cantidad} mejores butacas contiguas en ${seleccion[0].numero.split(' - ')[0]}!`
-      );
-    } else {
+    if (seleccion.length > 0) publicar(seleccion, `¡Encontramos ${cantidad} butacas contiguas en ${seleccion[0].numero.split(' - ')[0]}!`);
+    else {
       setSugerenciaEncontrada(null);
       setMensajeResultado('No se encontraron suficientes asientos contiguos con ese criterio.');
     }

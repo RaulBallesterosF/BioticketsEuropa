@@ -281,7 +281,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
       'IVA',
       'PULEP',
       'Comision Pasarela',
-      'Fee EuroTickets',
+      'Fee plataforma',
       'Total Pagado',
       'Moneda',
       'Validado Puerta',
@@ -324,7 +324,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     link.setAttribute('href', url);
     link.setAttribute(
       'download',
-      `Reporte-Entradas-EuroTickets-${evento.id}-${new Date().toISOString().slice(0, 10)}.csv`
+      `Reporte-Entradas-Biotickets-${evento.id}-${new Date().toISOString().slice(0, 10)}.csv`
     );
     document.body.appendChild(link);
     link.click();

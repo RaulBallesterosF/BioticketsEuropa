@@ -1,277 +1,142 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Ticket } from '../types';
+import React, { useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import {
-  Download,
-  ShieldCheck,
-  RotateCw,
-  Sparkles,
-  Smartphone,
-  Calendar,
-  MapPin,
-  X,
-  CheckCircle2,
-  FileText,
-  MessageSquare,
-  Mail,
-  Share2,
-} from 'lucide-react';
-import { descargarBoletoPDF } from '../services/pdfTicketService';
-import { enviarEntradaWhatsApp } from '../services/deliveryService';
+import { Ticket } from '../types';
+import { enviarEntradas, urlPdfPedido, urlPdfTicket } from '../services/ticketService';
+import { mensajeDeError } from '../services/api';
+import { X, Download, Mail, MessageCircle, Loader2, CheckCircle2, AlertCircle, FileText, ShieldCheck } from 'lucide-react';
 
 interface TicketPassModalProps {
   ticket: Ticket;
   onCerrar: () => void;
 }
 
-export const TicketPassModal: React.FC<TicketPassModalProps> = ({
-  ticket,
-  onCerrar,
-}) => {
-  // SafeTix: Dynamic QR code rotates every 15 seconds to eliminate screenshot scalping
-  const [rotacionTimer, setRotacionTimer] = useState(15);
-  const [dynamicQrToken, setDynamicQrToken] = useState(ticket.qrData);
-  const ticketRef = useRef<HTMLDivElement | null>(null);
+type Aviso = { tipo: 'ok' | 'error'; texto: string } | null;
 
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setRotacionTimer((prev) => {
-        if (prev <= 1) {
-          // Regenerar token dinámico SafeTix
-          const totpSuffix = Math.floor(1000 + Math.random() * 9000);
-          setDynamicQrToken(`${ticket.qrData}|TOTP_${totpSuffix}`);
-          return 15;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [ticket.qrData]);
+/** Entrada digital: QR firmado (de un solo uso), descarga del PDF y envío por email o WhatsApp desde el servidor. */
+export const TicketPassModal: React.FC<TicketPassModalProps> = ({ ticket, onCerrar }) => {
+  const [telefono, setTelefono] = useState(ticket.telefono || '');
+  const [ocupado, setOcupado] = useState<'email' | 'whatsapp' | null>(null);
+  const [aviso, setAviso] = useState<Aviso>(null);
 
-  const descargarPNG = () => {
-    // Generate a downloadable HTML image representation
-    const canvas = document.createElement('canvas');
-    canvas.width = 600;
-    canvas.height = 800;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+  const ordenId = ticket.ordenId;
+  const token = ticket.ordenToken;
+  const puedeEnviar = Boolean(ordenId && token);
+  const pdfTicket = puedeEnviar ? urlPdfTicket(ticket.id, token!) : '';
+  const pdfPedido = puedeEnviar ? urlPdfPedido(ordenId!, token!) : '';
+  const d = ticket.desgloseFinanciero;
 
-    // Background gradient
-    const grad = ctx.createLinearGradient(0, 0, 0, 800);
-    grad.addColorStop(0, '#0f172a');
-    grad.addColorStop(1, '#020617');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 600, 800);
-
-    // Border
-    ctx.strokeStyle = '#4f46e5';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(20, 20, 560, 760);
-
-    // Header
-    ctx.fillStyle = '#6366f1';
-    ctx.font = 'bold 16px sans-serif';
-    ctx.fillText('EUROTICKETS PRO — ENTRADA OFICIAL', 50, 70);
-
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 24px sans-serif';
-    ctx.fillText(ticket.evento, 50, 110);
-
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '14px sans-serif';
-    ctx.fillText(`📍 ${ticket.lugar}`, 50, 140);
-    ctx.fillText(`📅 ${ticket.fechaEvento}`, 50, 170);
-
-    ctx.fillStyle = '#38bdf8';
-    ctx.font = 'bold 18px sans-serif';
-    ctx.fillText(`Butaca: ${ticket.asientoNumero}`, 50, 220);
-
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = '14px sans-serif';
-    ctx.fillText(`Comprador: ${ticket.comprador}`, 50, 260);
-    ctx.fillText(`Código: ${ticket.id}`, 50, 290);
-    ctx.fillText(`Licencia PULEP: ${ticket.codigoPulep}`, 50, 320);
-
-    ctx.fillStyle = '#10b981';
-    ctx.font = 'bold 20px sans-serif';
-    ctx.fillText(
-      `Total Pagado: ${ticket.desgloseFinanciero.precioTotal} ${ticket.desgloseFinanciero.moneda}`,
-      50,
-      360
-    );
-
-    // QR container box
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(175, 420, 250, 250);
-
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 12px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText(`ID: ${ticket.id}`, 300, 700);
-    ctx.fillText(`HMAC: ${ticket.hmacSignature || 'VERIFIED'}`, 300, 720);
-
-    const link = document.createElement('a');
-    link.download = `EuroTickets-Pass-${ticket.id}.png`;
-    link.href = canvas.toDataURL('image/png');
-    link.click();
-  };
-
-  const [mensajeFeedback, setMensajeFeedback] = useState<string | null>(null);
-
-  const mostrarFeedback = (texto: string) => {
-    setMensajeFeedback(texto);
-    setTimeout(() => setMensajeFeedback(null), 4000);
+  const enviar = async (canal: 'email' | 'whatsapp') => {
+    if (!puedeEnviar) return;
+    setOcupado(canal);
+    setAviso(null);
+    try {
+      const r = await enviarEntradas(ordenId!, token!, canal, canal === 'whatsapp' ? telefono : undefined);
+      const res = r.resultados[0];
+      if (res?.estado === 'ENVIADO') {
+        setAviso({ tipo: 'ok', texto: canal === 'email' ? `Te hemos enviado las entradas a ${ticket.comprador}.` : 'Entradas enviadas por WhatsApp.' });
+      } else if (res?.estado === 'GUARDADO_LOCAL') {
+        setAviso({ tipo: 'ok', texto: 'Modo desarrollo: el correo se ha guardado en la carpeta data/outbox del servidor (no hay SMTP configurado).' });
+      } else if (res?.estado === 'NO_CONFIGURADO' && canal === 'whatsapp') {
+        // Sin API de WhatsApp en el servidor: abre WhatsApp con un enlace seguro al PDF para que lo envíes tú.
+        const url = new URL(pdfPedido, window.location.origin).href;
+        const numero = telefono.replace(/\D/g, '');
+        const texto = encodeURIComponent(`Mis entradas para ${ticket.evento}: ${url}`);
+        window.open(`https://wa.me/${numero}?text=${texto}`, '_blank', 'noopener');
+        setAviso({ tipo: 'ok', texto: 'Se ha abierto WhatsApp con el enlace a tu PDF. Pulsa enviar en WhatsApp.' });
+      } else {
+        setAviso({ tipo: 'error', texto: res?.detalle || 'No se pudo enviar. Inténtalo de nuevo.' });
+      }
+    } catch (e) {
+      setAviso({ tipo: 'error', texto: mensajeDeError(e, 'No se pudo enviar.') });
+    } finally {
+      setOcupado(null);
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xl flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-slate-900 border border-white/10 w-full max-w-md rounded-3xl overflow-hidden shadow-2xl flex flex-col my-8 animate-in fade-in zoom-in-95 duration-200">
-        {/* Header con botón cerrar */}
-        <div className="p-4 bg-slate-950/80 border-b border-white/10 flex justify-between items-center">
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] uppercase font-black tracking-widest text-indigo-400 bg-indigo-500/10 px-2.5 py-0.5 rounded-full border border-indigo-500/20">
-              EuroTickets Pass
-            </span>
-            <span className="text-xs text-emerald-400 font-bold flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5" /> Seguro
-            </span>
-          </div>
-          <button
-            onClick={onCerrar}
-            className="p-1 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 transition"
-          >
-            <X className="w-5 h-5" />
-          </button>
+    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true" aria-label={`Entrada ${ticket.id}`}>
+      <div className="w-full sm:max-w-md max-h-[96vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-slate-900 border border-white/10 shadow-2xl relative">
+        <button onClick={onCerrar} className="absolute top-3 right-3 z-10 p-1.5 rounded-xl bg-black/40 text-slate-200 hover:bg-black/60 cursor-pointer" aria-label="Cerrar">
+          <X className="w-4 h-4" />
+        </button>
+
+        <div className="p-6 pb-4 bg-gradient-to-br from-indigo-700 via-indigo-600 to-purple-700 text-white rounded-t-3xl">
+          <span className="text-[10px] uppercase font-black tracking-widest text-indigo-200">Entrada digital</span>
+          <h3 className="text-xl font-black leading-tight mt-1 pr-8">{ticket.evento}</h3>
+          <p className="text-xs text-indigo-100 mt-1">📍 {ticket.lugar}</p>
+          <p className="text-xs text-indigo-100">📅 {ticket.fechaEvento}</p>
         </div>
 
-        {mensajeFeedback && (
-          <div className="mx-4 mt-3 p-3 rounded-2xl bg-emerald-950/90 border border-emerald-500/50 text-emerald-300 text-xs font-bold text-center flex items-center justify-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-            <span>{mensajeFeedback}</span>
-          </div>
-        )}
-
-        {/* Tarjeta de Entrada Imprimible / Digital */}
-        <div ref={ticketRef} className="p-6 space-y-5 bg-gradient-to-b from-slate-900 to-slate-950 text-center">
-          <div>
-            <span className="text-[10px] font-mono font-black text-indigo-400 block tracking-widest">
-              PULEP: {ticket.codigoPulep}
-            </span>
-            <h3 className="text-xl font-black text-white mt-1">{ticket.evento}</h3>
-            <p className="text-xs text-slate-300 mt-0.5 flex items-center justify-center gap-1">
-              <MapPin className="w-3.5 h-3.5 text-rose-400" /> {ticket.lugar}
-            </p>
-            <p className="text-xs text-slate-400 flex items-center justify-center gap-1 mt-0.5">
-              <Calendar className="w-3.5 h-3.5 text-indigo-400" /> {ticket.fechaEvento}
-            </p>
+        <div className="p-6 space-y-5">
+          <div className="flex flex-col items-center gap-3">
+            {ticket.validado ? (
+              <div className="w-56 h-56 rounded-2xl bg-slate-800 border border-rose-500/40 flex flex-col items-center justify-center text-center p-4">
+                <AlertCircle className="w-10 h-10 text-rose-400 mb-2" />
+                <span className="text-sm font-bold text-rose-300">Entrada ya utilizada</span>
+                <span className="text-[11px] text-slate-400 mt-1">Validada en puerta{ticket.fechaValidacion ? ` el ${ticket.fechaValidacion.replace('T', ' ').slice(0, 16)} UTC` : ''}</span>
+              </div>
+            ) : ticket.qrData ? (
+              <div className="p-3 bg-white rounded-2xl shadow-lg">
+                <QRCodeSVG value={ticket.qrData} size={220} level="M" marginSize={1} title={`Código QR de la entrada ${ticket.id}`} />
+              </div>
+            ) : (
+              <p className="text-xs text-amber-300">El QR no está disponible en este dispositivo. Abre el enlace de tu email.</p>
+            )}
+            <span className="font-mono text-lg font-black tracking-wider text-white">{ticket.id}</span>
+            <p className="text-[11px] text-slate-400 text-center flex items-center gap-1.5"><ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> Código firmado y de un solo uso: no lo compartas.</p>
           </div>
 
-          <div className="p-3 rounded-2xl bg-indigo-950/40 border border-indigo-500/30">
-            <span className="text-[10px] uppercase font-bold text-indigo-300 block">
-              Ubicación Asignada
-            </span>
-            <span className="text-base font-black text-white">{ticket.asientoNumero}</span>
-            <span className="text-xs text-emerald-400 font-bold block mt-0.5">
-              {ticket.desgloseFinanciero.precioTotal} {ticket.desgloseFinanciero.moneda}
-            </span>
-          </div>
-
-          {/* SafeTix QR Rotativo Dinámico */}
-          <div className="relative p-5 bg-white rounded-3xl mx-auto w-64 h-64 flex flex-col items-center justify-center shadow-2xl">
-            <QRCodeSVG value={dynamicQrToken} size={180} level="H" />
-            <div className="mt-2 text-[10px] font-mono text-slate-900 font-bold">
-              {ticket.id}
+          <dl className="grid grid-cols-2 gap-3 text-xs">
+            <div className="p-3 rounded-2xl bg-slate-950/60 border border-white/5 col-span-2">
+              <dt className="text-[10px] uppercase font-bold text-slate-400">Localidad</dt>
+              <dd className="font-bold text-white mt-0.5">{ticket.asientoNumero}</dd>
             </div>
-            {/* SafeTix Badge */}
-            <div className="absolute top-2 right-2 flex items-center gap-1 bg-slate-950/80 text-white px-2 py-0.5 rounded-full text-[9px] font-bold">
-              <RotateCw className="w-2.5 h-2.5 text-sky-400 animate-spin" />
-              <span>SafeTix {rotacionTimer}s</span>
+            <div className="p-3 rounded-2xl bg-slate-950/60 border border-white/5">
+              <dt className="text-[10px] uppercase font-bold text-slate-400">Titular</dt>
+              <dd className="font-bold text-white mt-0.5 truncate">{ticket.nombreComprador || ticket.comprador}</dd>
             </div>
-          </div>
+            <div className="p-3 rounded-2xl bg-slate-950/60 border border-white/5">
+              <dt className="text-[10px] uppercase font-bold text-slate-400">Total pagado</dt>
+              <dd className="font-black font-mono text-emerald-400 mt-0.5">{d.precioTotal.toLocaleString('es-ES', { minimumFractionDigits: 2 })} {d.moneda}</dd>
+            </div>
+          </dl>
 
-          {/* SafeTix Security Note */}
-          <div className="flex items-center justify-center gap-1.5 text-[10px] text-slate-400">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Código dinámico anti-reventa SafeTix. Se actualiza cada 15s.</span>
-          </div>
+          {puedeEnviar && (
+            <div className="space-y-3">
+              <a href={pdfTicket} download className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm transition flex items-center justify-center gap-2">
+                <Download className="w-4 h-4" /> Descargar PDF de esta entrada
+              </a>
+              <a href={pdfPedido} download className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 font-bold text-xs transition flex items-center justify-center gap-2 border border-white/10">
+                <FileText className="w-4 h-4" /> Descargar todas las entradas del pedido (1 PDF)
+              </a>
 
-          <div className="text-[10px] font-mono text-slate-500 break-all">
-            Firma Criptográfica: {ticket.hmacSignature || 'ET-PRO-HMAC-VERIFIED'}
-          </div>
-        </div>
+              <button onClick={() => enviar('email')} disabled={ocupado !== null}
+                className="w-full py-2.5 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 text-sky-200 font-bold text-xs transition flex items-center justify-center gap-2 border border-sky-500/30 cursor-pointer disabled:opacity-60">
+                {ocupado === 'email' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
+                Enviar a mi correo ({ticket.comprador})
+              </button>
 
-        {/* Acciones de Entrega Multicanal (WhatsApp, Correo, PDF, Wallet) */}
-        <div className="p-5 bg-slate-950 border-t border-white/10 space-y-2.5">
-          <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block text-center">
-            Opciones de Entrega y Descarga de tu Entrada:
-          </span>
+              <div className="p-3 rounded-2xl bg-emerald-950/30 border border-emerald-500/20 space-y-2">
+                <label htmlFor="tp-wa" className="text-[10px] uppercase font-bold text-emerald-300 block">Enviar por WhatsApp (con prefijo de país)</label>
+                <div className="flex gap-2">
+                  <input id="tp-wa" type="tel" value={telefono} onChange={(e) => setTelefono(e.target.value)} placeholder="+34 600 000 000"
+                    className="flex-1 min-w-0 bg-slate-950/80 border border-white/10 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500" />
+                  <button onClick={() => enviar('whatsapp')} disabled={ocupado !== null || telefono.replace(/\D/g, '').length < 8}
+                    className="px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
+                    {ocupado === 'whatsapp' ? <Loader2 className="w-4 h-4 animate-spin" /> : <MessageCircle className="w-4 h-4" />}
+                    Enviar
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {/* Botón WhatsApp */}
-            <button
-              onClick={() => {
-                enviarEntradaWhatsApp(ticket);
-                mostrarFeedback('📱 ¡Enlace de WhatsApp preparado y generado!');
-              }}
-              className="py-2.5 px-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold text-xs transition flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-600/20 cursor-pointer"
-              title="Abrir en WhatsApp y compartir mi entrada"
-            >
-              <MessageSquare className="w-4 h-4 text-slate-950" />
-              <span>Enviar a mi WhatsApp</span>
-            </button>
-
-            {/* Botón Correo Electrónico */}
-            <button
-              onClick={() => {
-                mostrarFeedback(`📧 Entrada y confirmación enviadas a: ${ticket.comprador}`);
-              }}
-              className="py-2.5 px-3 rounded-2xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs transition flex items-center justify-center gap-1.5 shadow-lg shadow-sky-600/20 cursor-pointer"
-              title="Reenviar a mi correo electrónico"
-            >
-              <Mail className="w-4 h-4" />
-              <span>Reenviar a Correo</span>
-            </button>
-          </div>
-
-          {/* Botón Descargar PDF Oficial con jsPDF */}
-          <button
-            onClick={() => {
-              descargarBoletoPDF(ticket);
-              mostrarFeedback('📄 Descargando boleto oficial en formato PDF...');
-            }}
-            className="w-full py-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-bold text-xs transition flex items-center justify-center gap-2 shadow-lg shadow-indigo-500/25 cursor-pointer"
-            title="Descargar PDF con alta resolución y código QR imprimible"
-          >
-            <FileText className="w-4 h-4" />
-            <span>Descargar Boleto Oficial en PDF (jsPDF)</span>
-          </button>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {/* Descargar PNG */}
-            <button
-              onClick={() => {
-                descargarPNG();
-                mostrarFeedback('🖼️ Descargando pase digital en formato PNG...');
-              }}
-              className="py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 font-semibold text-xs border border-white/10 transition flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Imagen PNG</span>
-            </button>
-
-            {/* Apple & Google Wallet */}
-            <button
-              onClick={() => {
-                mostrarFeedback(
-                  `🍏 Pase de Apple Wallet (.pkpass) generado para ${ticket.evento} (#${ticket.id}). Compatible con Apple Wallet y Google Wallet.`
-                );
-              }}
-              className="py-2 px-3 rounded-xl bg-black hover:bg-slate-900 text-white font-semibold text-xs border border-white/20 transition flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Smartphone className="w-3.5 h-3.5" />
-              <span>Apple & Google Wallet</span>
-            </button>
-          </div>
+          {aviso && (
+            <p role={aviso.tipo === 'error' ? 'alert' : 'status'} className={`text-xs font-semibold rounded-xl p-2.5 border flex items-start gap-2 ${aviso.tipo === 'ok' ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30' : 'text-rose-300 bg-rose-500/10 border-rose-500/30'}`}>
+              {aviso.tipo === 'ok' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+              <span>{aviso.texto}</span>
+            </p>
+          )}
         </div>
       </div>
     </div>

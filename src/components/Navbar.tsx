@@ -15,7 +15,7 @@ import {
   Download,
   Bell,
   Crown,
-  Server,
+  LogIn,
 } from 'lucide-react';
 
 interface NavbarProps {
@@ -24,10 +24,10 @@ interface NavbarProps {
   activeTab: string;
   setActiveTab: (tab: string) => void;
   promotores: Promotor[];
-  promotorActivo: Promotor;
+  promotorActivo: Promotor | null;
   setPromotorActivo: (p: Promotor) => void;
   ticketsCount: number;
-  onCambiarRol: (rol: Usuario['rol']) => void;
+  onAbrirLogin?: () => void;
   unreadNotifCount?: number;
   onAbrirNotificaciones?: () => void;
 }
@@ -41,10 +41,16 @@ export const Navbar: React.FC<NavbarProps> = ({
   promotorActivo,
   setPromotorActivo,
   ticketsCount,
-  onCambiarRol,
+  onAbrirLogin,
   unreadNotifCount = 0,
   onAbrirNotificaciones,
 }) => {
+  // Lo que se muestra depende del usuario REAL que ha iniciado sesión en el servidor (el servidor vuelve a comprobarlo en cada petición).
+  const esAdmin = usuario?.rol === 'SUPER_ADMIN';
+  const esStaff = esAdmin || usuario?.rol === 'PROMOTOR' || usuario?.rol === 'VALIDADOR';
+  const tiene = (permiso: string) => esAdmin || Boolean(usuario?.permisos?.includes(permiso));
+  const puedeGestionar = esAdmin || usuario?.rol === 'PROMOTOR';
+  const puedeEscanear = esAdmin || usuario?.rol === 'VALIDADOR' || (usuario?.rol === 'PROMOTOR' && tiene('accesoScanner'));
   return (
     <header className="w-full glass-panel rounded-3xl p-4 md:p-6 mb-6 flex flex-col gap-4">
       {/* Barra superior de Marca Blanca y Tenant */}
@@ -56,22 +62,25 @@ export const Navbar: React.FC<NavbarProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <span className="text-[10px] font-black uppercase tracking-widest px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                SaaS White-Label Enterprise
+                Venta oficial de entradas
               </span>
-              <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20 flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                Split Payments D+3
-              </span>
+              {esStaff && (
+                <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20 flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                  Sesión de personal
+                </span>
+              )}
             </div>
             <h1 className="text-xl md:text-2xl font-black tracking-tight text-white flex items-center gap-2">
-              EuroTickets <span className="text-indigo-400 font-normal">Pro</span>
+              Biotickets<span className="text-indigo-400 font-normal">Europa</span>
             </h1>
           </div>
         </div>
 
         {/* Tenant Switcher & User Profile */}
         <div className="flex flex-wrap items-center gap-3 w-full md:w-auto justify-between md:justify-end">
-          {/* Selector de Promotor / Subdominio Marca Blanca */}
+          {/* Selector de promotor (solo administración) */}
+          {esAdmin && promotorActivo && (
           <div className="flex items-center gap-2 bg-slate-950/70 border border-white/10 px-3 py-1.5 rounded-2xl">
             <Building2 className="w-4 h-4 text-slate-400" />
             <div className="flex flex-col text-left">
@@ -94,24 +103,6 @@ export const Navbar: React.FC<NavbarProps> = ({
               </select>
             </div>
           </div>
-
-          {/* Quick Role Tester Switcher */}
-          {usuario && (
-            <div className="flex items-center gap-1 bg-slate-950/70 border border-white/10 px-2 py-1.5 rounded-2xl">
-              <ShieldCheck className="w-3.5 h-3.5 text-indigo-400 ml-1" />
-              <span className="text-[9px] font-bold text-slate-400 hidden sm:inline">Rol:</span>
-              <select
-                value={usuario.rol}
-                onChange={(e) => onCambiarRol(e.target.value as Usuario['rol'])}
-                className="bg-transparent text-xs font-bold text-indigo-300 focus:outline-none cursor-pointer px-1"
-                title="Cambiar rol para probar permisos"
-              >
-                <option value="SUPER_ADMIN" className="bg-slate-900 text-white">Super Admin</option>
-                <option value="PROMOTOR" className="bg-slate-900 text-white">Promotor</option>
-                <option value="VALIDADOR" className="bg-slate-900 text-white">Validador Puerta</option>
-                <option value="FAN" className="bg-slate-900 text-white">Fan Comprador</option>
-              </select>
-            </div>
           )}
 
           {/* Botón de Notificaciones con Badge */}
@@ -129,6 +120,17 @@ export const Navbar: React.FC<NavbarProps> = ({
             )}
           </button>
 
+          {!usuario && onAbrirLogin && (
+            <button
+              onClick={onAbrirLogin}
+              className="p-2.5 rounded-2xl bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10 transition flex items-center gap-1.5 text-xs font-bold cursor-pointer"
+              title="Acceso del personal"
+            >
+              <LogIn className="w-4 h-4" />
+              <span className="hidden sm:inline">Acceso personal</span>
+            </button>
+          )}
+
           {usuario && (
             <button
               onClick={onLogout}
@@ -145,10 +147,11 @@ export const Navbar: React.FC<NavbarProps> = ({
       {/* Barra de Selección de Escenarios Principales */}
       <div className="flex flex-wrap gap-2 items-center p-2 rounded-2xl bg-slate-950/80 border border-white/10 w-full">
         <span className="text-[10px] uppercase font-black tracking-widest text-slate-400 px-2 hidden md:inline">
-          Escenarios:
+          Secciones:
         </span>
 
-        {/* 1. Backend SuperAdmin */}
+        {/* 1. Gestión (administración y promotores) */}
+        {puedeGestionar && (
         <button
           onClick={() => setActiveTab('events')}
           className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
@@ -158,8 +161,9 @@ export const Navbar: React.FC<NavbarProps> = ({
           }`}
         >
           <Crown className="w-3.5 h-3.5 text-purple-400" />
-          <span>1. SuperAdmin Backend</span>
+          <span>Gestión</span>
         </button>
+        )}
 
         {/* 2. Web Cliente Fan B2C */}
         <button
@@ -171,10 +175,11 @@ export const Navbar: React.FC<NavbarProps> = ({
           }`}
         >
           <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-          <span>2. Web Cliente Fan B2C</span>
+          <span>Comprar entradas</span>
         </button>
 
-        {/* 3. App Control de Acceso Puerta */}
+        {/* 3. Control de acceso en puerta */}
+        {puedeEscanear && (
         <button
           onClick={() => setActiveTab('scanner')}
           className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
@@ -184,21 +189,10 @@ export const Navbar: React.FC<NavbarProps> = ({
           }`}
         >
           <QrCode className="w-3.5 h-3.5 text-emerald-400" />
-          <span>3. App Puerta & Aforo</span>
+          <span>Control de acceso</span>
         </button>
+        )}
 
-        {/* 4. Servidor AWS & GoDaddy */}
-        <button
-          onClick={() => setActiveTab('godaddy')}
-          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition ml-auto cursor-pointer ${
-            activeTab === 'godaddy'
-              ? 'bg-teal-600/30 text-teal-200 border border-teal-500/50 shadow-md'
-              : 'text-teal-400 hover:text-white hover:bg-teal-500/10 border border-transparent'
-          }`}
-        >
-          <Server className="w-3.5 h-3.5 text-teal-400" />
-          <span>📦 Servidor AWS / GoDaddy</span>
-        </button>
       </div>
 
       {/* Sub-navegación por Módulos según el Escenario Activo */}
@@ -206,6 +200,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         {/* Submódulos de Escenario 1: Backend SuperAdmin */}
         {['events', 'studio', 'settlement', 'analytics', 'promoters'].includes(activeTab) && (
           <>
+{esAdmin && (
             <button
               onClick={() => setActiveTab('events')}
               className={`flex items-center gap-2 px-3.5 py-2 rounded-2xl text-xs font-bold transition cursor-pointer ${
@@ -217,7 +212,9 @@ export const Navbar: React.FC<NavbarProps> = ({
               <Calendar className="w-4 h-4 text-purple-400" />
               <span>Eventos & PULEP</span>
             </button>
+)}
 
+{tiene('editarMapas') && (
             <button
               onClick={() => setActiveTab('studio')}
               className={`flex items-center gap-2 px-3.5 py-2 rounded-2xl text-xs font-bold transition cursor-pointer ${
@@ -229,7 +226,9 @@ export const Navbar: React.FC<NavbarProps> = ({
               <Compass className="w-4 h-4 text-purple-400" />
               <span>SeatMap Studio</span>
             </button>
+)}
 
+{tiene('verReportes') && (
             <button
               onClick={() => setActiveTab('settlement')}
               className={`flex items-center gap-2 px-3.5 py-2 rounded-2xl text-xs font-bold transition cursor-pointer ${
@@ -241,7 +240,9 @@ export const Navbar: React.FC<NavbarProps> = ({
               <BarChart3 className="w-4 h-4 text-amber-400" />
               <span>Liquidación D+3</span>
             </button>
+)}
 
+{tiene('verReportes') && (
             <button
               onClick={() => setActiveTab('analytics')}
               className={`flex items-center gap-2 px-3.5 py-2 rounded-2xl text-xs font-bold transition cursor-pointer ${
@@ -253,7 +254,9 @@ export const Navbar: React.FC<NavbarProps> = ({
               <TrendingUp className="w-4 h-4 text-emerald-400" />
               <span>Analíticas & PyG</span>
             </button>
+)}
 
+{esAdmin && (
             <button
               onClick={() => setActiveTab('promoters')}
               className={`flex items-center gap-2 px-3.5 py-2 rounded-2xl text-xs font-bold transition cursor-pointer ${
@@ -265,6 +268,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <Building2 className="w-4 h-4 text-indigo-400" />
               <span>Promotores & Tenants</span>
             </button>
+)}
           </>
         )}
 
@@ -280,7 +284,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               }`}
             >
               <Sparkles className="w-4 h-4 text-indigo-400" />
-              <span>Taquilla & Plano Interactivo</span>
+              <span>Plano y compra</span>
             </button>
 
             <button
@@ -292,7 +296,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               }`}
             >
               <Ticket className="w-4 h-4 text-sky-400" />
-              <span>Mis Entradas (WhatsApp/Email/PDF)</span>
+              <span>Mis entradas</span>
               {ticketsCount > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full bg-indigo-500 text-[10px] text-white font-extrabold">
                   {ticketsCount}
@@ -314,17 +318,6 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         )}
 
-        {/* Submódulo de Despliegue AWS & GoDaddy */}
-        {activeTab === 'godaddy' && (
-          <div className="flex items-center gap-3 text-xs text-slate-300">
-            <span className="flex items-center gap-1.5 font-bold text-teal-300 bg-teal-500/10 px-3 py-1 rounded-full border border-teal-500/20">
-              <Server className="w-3.5 h-3.5" /> Servidor Backend y Paquetes de Producción
-            </span>
-            <span className="text-slate-400 text-[11px]">
-              Descarga en 1 clic paquetes listos para subir a GoDaddy (cPanel) o AWS (EC2/Docker/Beanstalk).
-            </span>
-          </div>
-        )}
       </nav>
     </header>
   );

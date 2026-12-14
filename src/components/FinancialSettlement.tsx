@@ -187,7 +187,7 @@ export const FinancialSettlement: React.FC<FinancialSettlementProps> = ({
 
         <div className="p-5 rounded-3xl glass-panel border-indigo-500/30">
           <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider block">
-            Fee Plataforma EuroTickets (8%)
+            Fee de servicio de la plataforma
           </span>
           <span className="text-2xl font-black text-indigo-300 font-mono mt-1 block">
             {reporte.desglose.totalFeeEuroTickets.toLocaleString('es-ES', { minimumFractionDigits: 2 })}{' '}
@@ -249,7 +249,7 @@ export const FinancialSettlement: React.FC<FinancialSettlementProps> = ({
             )}
 
             <div className="p-3 rounded-xl bg-slate-950/60 border border-white/5 flex justify-between">
-              <span className="text-slate-400">Fee de Administración EuroTickets:</span>
+              <span className="text-slate-400">Fee de servicio de la plataforma:</span>
               <span className="font-mono text-indigo-400 font-bold">
                 -{reporte.desglose.totalFeeEuroTickets.toFixed(2)} {reporte.moneda}
               </span>

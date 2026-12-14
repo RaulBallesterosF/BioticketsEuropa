@@ -1,320 +1,168 @@
-import React, { useState } from 'react';
-import { Evento, AsientoItem, DesgloseFinanciero, Promotor } from '../types';
-import {
-  CreditCard,
-  ShieldCheck,
-  Lock,
-  Building2,
-  CheckCircle2,
-  AlertCircle,
-  Clock,
-  Sparkles,
-} from 'lucide-react';
-import confetti from 'canvas-confetti';
+import React, { useEffect, useState } from 'react';
+import { AsientoItem, ConfigPublica, CotizacionServidor, Evento } from '../types';
+import { cotizarCarrito } from '../services/ticketService';
+import { mensajeDeError } from '../services/api';
+import { X, Clock, ShieldCheck, CreditCard, Loader2, Mail, MessageCircle, Lock } from 'lucide-react';
+
+export interface DatosContacto {
+  nombre: string;
+  email: string;
+  telefono: string;
+  whatsappOptIn: boolean;
+  aceptaCondiciones: boolean;
+}
 
 interface CheckoutModalProps {
   evento: Evento;
-  promotor: Promotor;
   asientos: AsientoItem[];
   tiempoRestante: number;
+  config: ConfigPublica | null;
   onCerrar: () => void;
-  onProcesarPago: (datos: {
-    email: string;
-    telefono: string;
-    stripePaymentToken: string;
-  }) => Promise<void>;
+  /** Lanza el pago. Con Stripe redirige a su página de pago; en modo demo muestra las entradas. Debe lanzar un Error si falla. */
+  onPagar: (datos: DatosContacto) => Promise<void>;
 }
 
-export const CheckoutModal: React.FC<CheckoutModalProps> = ({
-  evento,
-  promotor,
-  asientos,
-  tiempoRestante,
-  onCerrar,
-  onProcesarPago,
-}) => {
-  const [email, setEmail] = useState('');
-  const [telefono, setTelefono] = useState('');
-  const [nombreTarjeta, setNombreTarjeta] = useState('');
-  const [numeroTarjeta, setNumeroTarjeta] = useState('4242 •••• •••• 4242');
-  const [expiracion, setExpiracion] = useState('12/28');
-  const [cvc, setCvc] = useState('321');
+const fmt = (n: number, moneda: string) => `${n.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${moneda}`;
+const reloj = (s: number) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+
+export const CheckoutModal: React.FC<CheckoutModalProps> = ({ evento, asientos, tiempoRestante, config, onCerrar, onPagar }) => {
+  const [cot, setCot] = useState<CotizacionServidor | null>(null);
+  const [errorCot, setErrorCot] = useState('');
+  const [datos, setDatos] = useState<DatosContacto>({ nombre: '', email: '', telefono: '', whatsappOptIn: false, aceptaCondiciones: false });
   const [procesando, setProcesando] = useState(false);
   const [error, setError] = useState('');
 
-  // Cálculos financieros exactos
-  const subtotalBase = asientos.reduce((acc, a) => acc + (a.precioBase || 0), 0);
-  const iva = subtotalBase * ((evento.ivaPct || 0) / 100);
-  const pulep = subtotalBase * ((evento.pulepPct || 0) / 100);
-  const comisionBancaria = (subtotalBase + iva + pulep) * 0.029; // 2.9% Stripe
-  const feeEuroTickets = subtotalBase * 0.08; // 8% Fee EuroTickets
-  const totalPagar = subtotalBase + iva + pulep + comisionBancaria + feeEuroTickets;
+  // El importe lo calcula el servidor a partir de TUS asientos reservados; aquí solo se muestra.
+  useEffect(() => {
+    let vivo = true;
+    setCot(null);
+    setErrorCot('');
+    cotizarCarrito(evento.id)
+      .then((c) => vivo && setCot(c))
+      .catch((e) => vivo && setErrorCot(mensajeDeError(e, 'No se pudo calcular el importe.')));
+    return () => {
+      vivo = false;
+    };
+  }, [evento.id, asientos.map((a) => a.id).join('|')]);
 
-  // Split payments calculations
-  const retencionGarantiaD3 = totalPagar * ((promotor.retencionGarantiaPct || 10) / 100);
-  const netoTransferirPromotor = Math.max(0, totalPagar - feeEuroTickets - retencionGarantiaD3);
+  const set = <K extends keyof DatosContacto>(k: K, v: DatosContacto[K]) => setDatos((d) => ({ ...d, [k]: v }));
+  const demo = config?.pagos === 'demo';
+  const puedeWhatsapp = Boolean(config?.whatsappAutomatico);
+  const listo = datos.nombre.trim().length >= 2 && /\S+@\S+\.\S+/.test(datos.email) && datos.aceptaCondiciones && (!datos.whatsappOptIn || datos.telefono.trim().length > 6) && Boolean(cot) && tiempoRestante > 0;
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const pagar = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email) {
-      setError('Por favor ingresa tu correo electrónico para recibir los tickets.');
-      return;
-    }
-
+    if (!listo || procesando) return;
     setProcesando(true);
     setError('');
-
     try {
-      // Simulación de tokenización con Stripe.js
-      await new Promise((r) => setTimeout(r, 1500));
-      const simulatedToken = `tok_stripe_${Math.random().toString(36).substring(2, 10)}`;
-
-      await onProcesarPago({
-        email,
-        telefono,
-        stripePaymentToken: simulatedToken,
-      });
-
-      // Disparar confeti de celebración
-      confetti({
-        particleCount: 100,
-        spread: 70,
-        origin: { y: 0.6 },
-        colors: ['#6366f1', '#10b981', '#38bdf8', '#f59e0b'],
-      });
-    } catch (err: any) {
-      setError(err?.message || 'Error al procesar el pago con Stripe.');
+      await onPagar({ ...datos, nombre: datos.nombre.trim(), email: datos.email.trim() });
+    } catch (err) {
+      setError(mensajeDeError(err, 'No se pudo completar el pago.'));
       setProcesando(false);
     }
   };
 
-  const formatTimer = (sec: number) => {
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
-  };
+  const campo = 'w-full bg-slate-950/80 border border-white/10 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500';
+  const etiqueta = 'text-[10px] uppercase font-bold text-slate-400 block mb-1';
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xl flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-slate-900 border border-white/10 w-full max-w-2xl rounded-3xl overflow-hidden shadow-2xl flex flex-col my-8 animate-in fade-in zoom-in-95 duration-200">
-        {/* Header con Stripe Branding & Temporizador */}
-        <div className="p-6 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 border-b border-white/10 flex justify-between items-center">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-600/30 border border-indigo-400/40 flex items-center justify-center text-indigo-300">
-              <CreditCard className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] font-black uppercase tracking-widest text-indigo-400 bg-indigo-500/10 px-2.5 py-0.5 rounded-full border border-indigo-500/20">
-                  Pasarela Stripe Elements
-                </span>
-                <span className="text-[10px] text-emerald-400 font-bold flex items-center gap-1">
-                  <Lock className="w-3 h-3" /> Cifrado 256-bit
-                </span>
-              </div>
-              <h3 className="text-lg font-black text-white mt-0.5">Finalizar Compra Segura</h3>
-            </div>
-          </div>
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="checkout-titulo">
+      <div className="w-full sm:max-w-2xl max-h-[95vh] overflow-y-auto glass-panel rounded-t-3xl sm:rounded-3xl p-5 sm:p-7 space-y-5 shadow-2xl relative">
+        <button onClick={onCerrar} disabled={procesando} className="absolute top-4 right-4 p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer" aria-label="Cerrar">
+          <X className="w-4 h-4" />
+        </button>
 
-          <div className="flex items-center gap-2 bg-slate-950/80 border border-amber-500/30 px-3 py-1.5 rounded-2xl">
-            <Clock className="w-4 h-4 text-amber-400 animate-spin" />
-            <div className="text-right font-mono">
-              <span className="text-[9px] uppercase text-slate-400 block leading-none">Reserva:</span>
-              <span className="text-sm font-black text-amber-400">{formatTimer(tiempoRestante)}</span>
-            </div>
-          </div>
+        <div className="space-y-1 pr-8">
+          <span className="text-[10px] uppercase font-black tracking-widest text-indigo-400">Finalizar compra</span>
+          <h2 id="checkout-titulo" className="text-xl font-black text-white">{evento.nombre}</h2>
+          <p className="text-xs text-slate-400 flex items-center gap-1.5">
+            <Clock className="w-3.5 h-3.5 text-amber-400" />
+            Tus asientos están reservados <strong className="text-amber-300 font-mono">{reloj(tiempoRestante)}</strong>
+          </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-6">
-          {error && (
-            <div className="p-3.5 rounded-2xl bg-rose-950/80 border border-rose-500/50 text-rose-300 text-xs font-bold flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{error}</span>
+        {demo && (
+          <div role="status" className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs font-semibold">
+            Modo de prueba: no se realizará ningún cobro y las entradas generadas no tienen valor.
+          </div>
+        )}
+
+        <div className="rounded-2xl bg-slate-950/60 border border-white/10 divide-y divide-white/5">
+          {errorCot && <p role="alert" className="p-3 text-xs text-rose-300">{errorCot}</p>}
+          {!cot && !errorCot && <p className="p-3 text-xs text-slate-400 flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" /> Calculando importe…</p>}
+          {cot?.lineas.map((l) => (
+            <div key={l.id} className="p-3 flex justify-between gap-3 text-xs">
+              <span className="text-slate-200 font-semibold">{l.numero}</span>
+              <span className="font-mono text-slate-300 shrink-0">{fmt(l.desglose.precioBase, cot.moneda)}</span>
+            </div>
+          ))}
+          {cot && (
+            <div className="p-3 space-y-1 text-xs">
+              <Fila t="Subtotal entradas" v={fmt(cot.total.precioBase, cot.moneda)} />
+              {cot.total.iva > 0 && <Fila t="IVA" v={fmt(cot.total.iva, cot.moneda)} />}
+              {cot.total.pulep > 0 && <Fila t="PULEP / impuesto de espectáculo" v={fmt(cot.total.pulep, cot.moneda)} />}
+              {cot.total.comisionBancaria > 0 && <Fila t="Gastos de pasarela de pago" v={fmt(cot.total.comisionBancaria, cot.moneda)} />}
+              {cot.total.feeEuroTickets > 0 && <Fila t="Gastos de gestión del servicio" v={fmt(cot.total.feeEuroTickets, cot.moneda)} />}
+              <div className="flex justify-between pt-2 mt-1 border-t border-white/10 text-sm">
+                <span className="font-black text-white">Total a pagar</span>
+                <span className="font-black font-mono text-emerald-400">{fmt(cot.total.precioTotal, cot.moneda)}</span>
+              </div>
             </div>
           )}
+        </div>
 
-          {/* Resumen de Asientos Seleccionados */}
-          <div className="bg-slate-950/60 p-4 rounded-2xl border border-white/5 space-y-2">
-            <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block">
-              Entradas en Carrito ({asientos.length}):
-            </span>
-            <div className="flex flex-wrap gap-2 max-h-24 overflow-y-auto">
-              {asientos.map((a) => (
-                <span
-                  key={a.id}
-                  className="px-2.5 py-1 rounded-xl bg-indigo-950/60 border border-indigo-500/30 text-indigo-200 text-xs font-semibold"
-                >
-                  {a.numero} ({a.precioBase} {evento.moneda})
-                </span>
-              ))}
+        <form onSubmit={pagar} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="ck-nombre" className={etiqueta}>Nombre y apellidos</label>
+              <input id="ck-nombre" className={campo} autoComplete="name" value={datos.nombre} onChange={(e) => set('nombre', e.target.value)} required maxLength={100} />
+            </div>
+            <div>
+              <label htmlFor="ck-email" className={etiqueta}><Mail className="inline w-3 h-3 mr-1" />Correo (recibirás aquí tus entradas)</label>
+              <input id="ck-email" type="email" className={campo} autoComplete="email" value={datos.email} onChange={(e) => set('email', e.target.value)} required />
             </div>
           </div>
 
-          {/* Desglose Matemático Financiero y Tributario (PRD) */}
-          <div className="bg-slate-950/70 p-4 rounded-2xl border border-white/5 space-y-2 text-xs">
-            <div className="flex justify-between text-slate-300">
-              <span>Subtotal Entradas (Base):</span>
-              <span className="font-mono">{subtotalBase.toFixed(2)} {evento.moneda}</span>
-            </div>
-            <div className="flex justify-between text-slate-400">
-              <span>IVA Espectáculos ({evento.ivaPct}%):</span>
-              <span className="font-mono">+{iva.toFixed(2)} {evento.moneda}</span>
-            </div>
-            {evento.pulepPct > 0 && (
-              <div className="flex justify-between text-amber-400/90">
-                <span>Impuesto Espectáculos Públicos PULEP ({evento.pulepPct}%):</span>
-                <span className="font-mono">+{pulep.toFixed(2)} {evento.moneda}</span>
-              </div>
+          <div>
+            <label htmlFor="ck-tel" className={etiqueta}><MessageCircle className="inline w-3 h-3 mr-1" />Teléfono con prefijo de país (opcional)</label>
+            <input id="ck-tel" type="tel" className={campo} autoComplete="tel" placeholder="+34 600 000 000" value={datos.telefono} onChange={(e) => set('telefono', e.target.value)} />
+            {puedeWhatsapp ? (
+              <label className="flex items-start gap-2 mt-2 text-xs text-slate-300 cursor-pointer">
+                <input type="checkbox" className="mt-0.5 accent-emerald-500" checked={datos.whatsappOptIn} onChange={(e) => set('whatsappOptIn', e.target.checked)} />
+                <span>Quiero recibir también mis entradas en PDF por WhatsApp en este número.</span>
+              </label>
+            ) : (
+              <p className="text-[11px] text-slate-500 mt-1.5">Recibirás las entradas por email. Después podrás enviarlas por WhatsApp desde «Mis entradas».</p>
             )}
-            <div className="flex justify-between text-slate-400">
-              <span>Comisión Bancaria Pasarela Stripe (2.9%):</span>
-              <span className="font-mono">+{comisionBancaria.toFixed(2)} {evento.moneda}</span>
-            </div>
-            <div className="flex justify-between text-slate-400">
-              <span>Fee de Servicio y Gestión EuroTickets (8%):</span>
-              <span className="font-mono">+{feeEuroTickets.toFixed(2)} {evento.moneda}</span>
-            </div>
-
-            <div className="pt-3 border-t border-white/10 flex justify-between items-center text-sm font-black text-white">
-              <span>TOTAL A COBRAR EN STRIPE:</span>
-              <span className="text-xl font-black text-emerald-400 font-mono">
-                {totalPagar.toFixed(2)} {evento.moneda}
-              </span>
-            </div>
           </div>
 
-          {/* Ficha de Transparencia Split Payments (Módulo 1.1 PRD) */}
-          <div className="p-3.5 rounded-2xl bg-indigo-950/30 border border-indigo-500/20 text-[11px] space-y-1">
-            <div className="flex items-center gap-1.5 text-indigo-300 font-bold">
-              <Building2 className="w-3.5 h-3.5" />
-              <span>Liquidación Directa Split Payments a: {promotor.nombreEmpresa}</span>
-            </div>
-            <p className="text-slate-400 text-[10px]">
-              Fondo de Garantía retenido (10% D+3): {retencionGarantiaD3.toFixed(2)} {evento.moneda} | Transferencia neta: {netoTransferirPromotor.toFixed(2)} {evento.moneda} a {promotor.iban}
-            </p>
-          </div>
+          <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer">
+            <input type="checkbox" className="mt-0.5 accent-indigo-500" checked={datos.aceptaCondiciones} onChange={(e) => set('aceptaCondiciones', e.target.checked)} required />
+            <span>He leído y acepto las condiciones de compra y la política de privacidad, y autorizo el tratamiento de mis datos para gestionar mi pedido.</span>
+          </label>
 
-          {/* Formulario de Pago con Tarjeta de Crédito / Débito (Stripe Elements) */}
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div>
-                <label className="text-[10px] uppercase font-bold text-slate-400 block mb-1">
-                  Correo Electrónico (Para recibir tickets)
-                </label>
-                <input
-                  type="email"
-                  required
-                  placeholder="ejemplo@correo.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full bg-slate-950/80 border border-white/10 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-              <div>
-                <label className="text-[10px] uppercase font-bold text-slate-400 block mb-1">
-                  Teléfono / WhatsApp Móvil
-                </label>
-                <input
-                  type="tel"
-                  placeholder="+34 600 000 000"
-                  value={telefono}
-                  onChange={(e) => setTelefono(e.target.value)}
-                  className="w-full bg-slate-950/80 border border-white/10 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-            </div>
+          {error && <p role="alert" className="text-xs font-semibold text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl p-2.5">{error}</p>}
+          {tiempoRestante <= 0 && <p role="alert" className="text-xs font-semibold text-amber-300">Tu reserva ha caducado. Cierra esta ventana y vuelve a elegir tus asientos.</p>}
 
-            <div className="p-4 rounded-2xl bg-slate-950 border border-indigo-500/30 space-y-3">
-              <div className="flex justify-between items-center text-xs text-slate-300 font-bold border-b border-white/10 pb-2">
-                <span className="flex items-center gap-1.5">
-                  <CreditCard className="w-4 h-4 text-indigo-400" /> Tarjeta de Crédito / Débito
-                </span>
-                <span className="text-[10px] text-slate-400">VISA / Mastercard / Amex</span>
-              </div>
-
-              <div>
-                <label className="text-[10px] uppercase font-bold text-slate-400 block mb-1">
-                  Nombre en la Tarjeta
-                </label>
-                <input
-                  type="text"
-                  placeholder="Carlos Mendoza"
-                  value={nombreTarjeta}
-                  onChange={(e) => setNombreTarjeta(e.target.value)}
-                  className="w-full bg-slate-900 border border-white/10 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-
-              <div>
-                <label className="text-[10px] uppercase font-bold text-slate-400 block mb-1">
-                  Número de Tarjeta (Stripe Test Safe)
-                </label>
-                <input
-                  type="text"
-                  value={numeroTarjeta}
-                  onChange={(e) => setNumeroTarjeta(e.target.value)}
-                  className="w-full bg-slate-900 border border-white/10 rounded-xl p-2.5 text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[10px] uppercase font-bold text-slate-400 block mb-1">
-                    Vencimiento (MM/AA)
-                  </label>
-                  <input
-                    type="text"
-                    value={expiracion}
-                    onChange={(e) => setExpiracion(e.target.value)}
-                    className="w-full bg-slate-900 border border-white/10 rounded-xl p-2.5 text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] uppercase font-bold text-slate-400 block mb-1">
-                    CVC / CVV
-                  </label>
-                  <input
-                    type="password"
-                    maxLength={4}
-                    value={cvc}
-                    onChange={(e) => setCvc(e.target.value)}
-                    className="w-full bg-slate-900 border border-white/10 rounded-xl p-2.5 text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Botones de Acción */}
-          <div className="flex items-center gap-3 pt-2">
-            <button
-              type="button"
-              onClick={onCerrar}
-              disabled={procesando}
-              className="px-5 py-3 rounded-2xl bg-white/5 hover:bg-white/10 text-slate-300 font-bold text-xs transition"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              disabled={procesando}
-              className="flex-1 py-3.5 px-6 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 font-black text-xs shadow-lg shadow-emerald-500/25 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-            >
-              {procesando ? (
-                <>
-                  <div className="w-4 h-4 border-2 border-slate-950 border-t-transparent rounded-full animate-spin"></div>
-                  <span>Procesando pago con Stripe 3D-Secure...</span>
-                </>
-              ) : (
-                <>
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Pagar {totalPagar.toFixed(2)} {evento.moneda} y Recibir Entradas</span>
-                </>
-              )}
-            </button>
-          </div>
+          <button type="submit" disabled={!listo || procesando}
+            className="w-full py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-sm shadow-lg shadow-emerald-500/30 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
+            {procesando ? <Loader2 className="w-4 h-4 animate-spin" /> : <CreditCard className="w-4 h-4" />}
+            <span>{demo ? 'Completar compra de prueba' : 'Pagar con tarjeta'}{cot ? ` · ${fmt(cot.total.precioTotal, cot.moneda)}` : ''}</span>
+          </button>
+          <p className="text-[11px] text-slate-500 flex items-center justify-center gap-1.5">
+            {demo ? <ShieldCheck className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+            {demo ? 'No se solicitan datos de tarjeta en modo de prueba.' : 'Serás redirigido a Stripe para pagar de forma segura. Nunca vemos ni guardamos los datos de tu tarjeta.'}
+          </p>
         </form>
       </div>
     </div>
   );
 };
+
+const Fila: React.FC<{ t: string; v: string }> = ({ t, v }) => (
+  <div className="flex justify-between text-slate-400">
+    <span>{t}</span>
+    <span className="font-mono">{v}</span>
+  </div>
+);

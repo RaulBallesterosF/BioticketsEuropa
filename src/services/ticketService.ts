@@ -1,4 +1,4 @@
-import { globalStore } from './store';
+import { api, urlApi } from './api';
 import {
   Usuario,
   Promotor,
@@ -8,134 +8,102 @@ import {
   ReporteLiquidacion,
   ReportePyG,
   ValidacionResultado,
-  DesgloseFinanciero,
   PlantillaRecintoMaestro,
+  EstadoMapaServidor,
+  CotizacionServidor,
+  DatosCheckout,
+  ResultadoCheckout,
+  PedidoServidor,
+  ResultadoEnvio,
+  ConfigPublica,
+  AsientoItem,
 } from '../types';
 
-export const login = async (credentials: { email: string; password?: string }): Promise<{
-  ok: boolean;
-  usuario: Usuario;
-  token: string;
-}> => {
-  const { email } = credentials;
-  let rol: Usuario['rol'] = 'SUPER_ADMIN';
-  let nombre = 'Super Administrador (Biotickets)';
-  let promotorId = 1;
+// --- Configuración pública ---
+export const obtenerConfig = () => api<ConfigPublica>('/api/config');
 
-  if (email.includes('promotor') || email.includes('livenation')) {
-    rol = 'PROMOTOR';
-    nombre = 'Carlos Mendoza (Live Nation)';
-    promotorId = 1;
-  } else if (email.includes('validador') || email.includes('puerta') || email.includes('staff')) {
-    rol = 'VALIDADOR';
-    nombre = 'Operador de Puerta / Staff';
-  } else if (email.includes('fan') || email.includes('cliente')) {
-    rol = 'FAN';
-    nombre = 'Comprador Fan';
-  }
-
-  const usuario: Usuario = {
-    id: 1,
-    nombre,
-    email,
-    rol,
-    promotorId,
-  };
-  const token = `jwt-biotickets-pro-${Date.now()}`;
-  localStorage.setItem('eurotickets_token', token);
-  localStorage.setItem('eurotickets_user', JSON.stringify(usuario));
-  return { ok: true, usuario, token };
+// --- Sesión del personal (admin / promotor / validador) ---
+export const login = async (credentials: { email: string; password: string }): Promise<{ ok: boolean; usuario: Usuario }> => {
+  const r = await api<{ usuario: Usuario }>('/api/auth/login', { method: 'POST', body: credentials });
+  return { ok: true, usuario: r.usuario };
 };
 
-export const logout = () => {
-  localStorage.removeItem('eurotickets_token');
-  localStorage.removeItem('eurotickets_user');
-};
-
-export const obtenerUsuarioActual = (): Usuario | null => {
+export const logout = async (): Promise<void> => {
   try {
-    const raw = localStorage.getItem('eurotickets_user');
-    return raw ? JSON.parse(raw) : null;
+    await api('/api/auth/logout', { method: 'POST', body: {} });
+  } catch {
+    /* si falla la red, la cookie caduca sola */
+  }
+};
+
+export const obtenerUsuarioActual = async (): Promise<Usuario | null> => {
+  try {
+    return (await api<{ usuario: Usuario | null }>('/api/auth/me')).usuario;
   } catch {
     return null;
   }
 };
 
 // --- Promotores ---
-export const obtenerEmpresarios = async (): Promise<Promotor[]> => {
-  return globalStore.getPromotores();
-};
-
-export const crearEmpresario = async (datos: Omit<Promotor, 'id'>): Promise<Promotor> => {
-  return globalStore.addPromotor(datos);
-};
+export const obtenerEmpresarios = () => api<Promotor[]>('/api/promotores');
+export const crearEmpresario = (datos: Omit<Promotor, 'id'>) => api<Promotor>('/api/promotores', { method: 'POST', body: datos });
 
 // --- Eventos ---
-export const obtenerEventos = async (): Promise<Evento[]> => {
-  return globalStore.getEventos();
-};
-
-export const crearEvento = async (datos: Omit<Evento, 'id'>): Promise<Evento> => {
-  return globalStore.addEvento(datos);
-};
-
+export const obtenerEventos = () => api<Evento[]>('/api/eventos');
+export const crearEvento = (datos: Omit<Evento, 'id'>) => api<Evento>('/api/eventos', { method: 'POST', body: datos });
+export const actualizarEvento = (id: number, cambios: Partial<Evento>) => api<Evento>(`/api/eventos/${id}`, { method: 'PUT', body: cambios });
 export const eliminarEvento = async (id: number): Promise<boolean> => {
-  return globalStore.deleteEvento(id);
+  await api(`/api/eventos/${id}`, { method: 'DELETE' });
+  return true;
 };
 
-// --- Mapas y Asientos ---
-export const obtenerMapaAsientos = async (eventoId: number) => {
-  return globalStore.getMapa(eventoId);
+// --- Mapa de asientos y reservas (la verdad vive en el servidor) ---
+export const obtenerMapaAsientos = (eventoId: number) => api<EstadoMapaServidor>(`/api/eventos/${eventoId}/mapa`);
+
+export const guardarConfiguracionMapa = async (eventoId: number, configuracion: Partial<MapaRecinto>): Promise<MapaRecinto> => {
+  const actual = (await obtenerMapaAsientos(eventoId)).mapa;
+  const mapa = { ...actual, ...configuracion } as MapaRecinto;
+  await api(`/api/eventos/${eventoId}/mapa`, { method: 'PUT', body: { mapa } });
+  return mapa;
 };
 
-export const guardarConfiguracionMapa = async (
-  eventoId: number,
-  configuracion: Partial<MapaRecinto>
-): Promise<MapaRecinto> => {
-  return globalStore.saveMapa(eventoId, configuracion);
-};
+export interface ReservasServidor {
+  items: AsientoItem[];
+  segundosRestantes: number;
+}
+/** Retiene los asientos (todo o nada). Lanza ApiError 409 con `datos.ids` si alguno ya no está libre. */
+export const reservarAsientos = (eventoId: number, unidades: string[]) =>
+  api<ReservasServidor>('/api/reservas', { method: 'POST', body: { eventoId, unidades } });
+export const liberarAsientos = (eventoId: number, unidades: string[]) =>
+  api<ReservasServidor>('/api/reservas/liberar', { method: 'POST', body: { eventoId, unidades } });
+export const liberarTodosLosAsientos = (eventoId: number) =>
+  api<ReservasServidor>('/api/reservas/liberar', { method: 'POST', body: { eventoId, todas: true } });
+export const obtenerMisReservas = (eventoId: number) => api<ReservasServidor>(`/api/reservas?eventoId=${eventoId}`);
 
-// --- Bloqueo Anti-Doble Venta (SeatLock) ---
-export const bloquearAsientos = async (asientoIds: string[], userId?: string) => {
-  const res = globalStore.bloquearAsientos(asientoIds, userId || 'session_user');
-  if (!res.ok) {
-    throw new Error(res.mensaje || 'Asientos no disponibles');
-  }
-  return res;
-};
+// --- Compra ---
+export const cotizarCarrito = (eventoId: number) => api<CotizacionServidor>('/api/cotizar', { method: 'POST', body: { eventoId } });
+export const iniciarCheckout = (datos: DatosCheckout) => api<ResultadoCheckout>('/api/checkout', { method: 'POST', body: datos });
+export const consultarPedido = (ordenId: string, token: string) => api<PedidoServidor>(`/api/ordenes/${encodeURIComponent(ordenId)}?t=${encodeURIComponent(token)}`);
+export const cancelarPedido = (ordenId: string, token: string) =>
+  api<{ cancelada: boolean }>(`/api/ordenes/${encodeURIComponent(ordenId)}/cancelar?t=${encodeURIComponent(token)}`, { method: 'POST', body: {} });
 
-export const liberarAsientos = async (asientoIds: string[]) => {
-  return globalStore.liberarAsientos(asientoIds);
-};
+/** Reenvía las entradas (PDF con QR) por email o WhatsApp desde el servidor. */
+export const enviarEntradas = (ordenId: string, token: string, canal: 'email' | 'whatsapp', destino?: string) =>
+  api<{ resultados: ResultadoEnvio[] }>(`/api/ordenes/${encodeURIComponent(ordenId)}/enviar?t=${encodeURIComponent(token)}`, { method: 'POST', body: { canal, destino } });
 
-// --- Compra Multi-Asiento Stripe ---
-export const comprarTickets = async (datos: {
-  eventoId: number;
-  asientos: { id: string; numero: string; precioBase: number }[];
-  compradorEmail: string;
-  telefono?: string;
-  stripePaymentToken?: string;
-}): Promise<{ ok: boolean; tickets: Ticket[]; desgloseTotal: DesgloseFinanciero; stripePaymentId: string }> => {
-  return globalStore.procesarCompra(datos);
-};
+export const urlPdfPedido = (ordenId: string, token: string) => urlApi(`/api/ordenes/${encodeURIComponent(ordenId)}/pdf?t=${encodeURIComponent(token)}`);
+export const urlPdfTicket = (codigo: string, token: string) => urlApi(`/api/tickets/${encodeURIComponent(codigo)}/pdf?t=${encodeURIComponent(token)}`);
 
-// --- Mis Tickets y Validaciones ---
-export const obtenerMisTickets = async (): Promise<Ticket[]> => {
-  return globalStore.getTickets();
-};
+// --- Mis tickets (comprador) ---
+export const obtenerMisTickets = (orden?: { id: string; token: string }) =>
+  api<Ticket[]>(`/api/mis-tickets${orden ? `?orden=${encodeURIComponent(orden.id)}&t=${encodeURIComponent(orden.token)}` : ''}`);
 
-export const validarTicketEnPuerta = async (codigoQR: string): Promise<ValidacionResultado> => {
-  return globalStore.validarTicket(codigoQR);
-};
-
-// --- Reportes Financieros ---
-export const obtenerReporteLiquidacion = async (eventoId: number): Promise<ReporteLiquidacion> => {
-  return globalStore.getLiquidacionD3(eventoId);
-};
-
-export const obtenerReportePyG = async (eventoId: number): Promise<ReportePyG> => {
-  return globalStore.getReportePyG(eventoId);
-};
+// --- Personal: puerta y reportes ---
+export const obtenerTicketsStaff = (eventoId?: number) => api<Ticket[]>(`/api/staff/tickets${eventoId ? `?eventoId=${eventoId}` : ''}`);
+export const validarTicketEnPuerta = (codigo: string, eventoId?: number) =>
+  api<ValidacionResultado>('/api/validar', { method: 'POST', body: { codigo, eventoId } });
+export const obtenerReporteLiquidacion = (eventoId: number) => api<ReporteLiquidacion>(`/api/reportes/liquidacion?eventoId=${eventoId}`);
+export const obtenerReportePyG = (eventoId: number) => api<ReportePyG>(`/api/reportes/pyg?eventoId=${eventoId}`);
 
 // ========================================================
 // --- GESTIÓN DE PLANTILLAS Y BIBLIOTECA DE RECINTOS ---

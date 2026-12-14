@@ -24,7 +24,7 @@ import {
 interface EventManagerProps {
   eventos: Evento[];
   promotores: Promotor[];
-  onCrearEvento: (e: Omit<Evento, 'id'>) => Promise<void>;
+  onCrearEvento: (e: Omit<Evento, 'id'>, mapa?: MapaRecinto) => Promise<void>;
   onEliminarEvento: (id: number) => Promise<void>;
   onSeleccionarEvento: (e: Evento) => void;
   eventoSeleccionadoId?: number;
@@ -184,33 +184,11 @@ export const EventManager: React.FC<EventManagerProps> = ({
     setMensaje('');
 
     try {
-      await onCrearEvento({
-        nombre,
-        pais,
-        ciudad,
-        lugar,
-        direccion,
-        fecha,
-        horaApertura,
-        tipoEvento,
-        diasFeria: tipoEvento === 'FERIA_MULTIDIA' ? Number(diasFeria) : 1,
-        aforoMaximo: plantillaSeleccionada?.aforoTotal || Number(aforoMaximo),
-        descripcion: descripcion || `${nombre} en ${lugar}, ${ciudad}. Producción autorizada.`,
-        imagenBanner,
-        imagenTicket,
-        responsable,
-        promotorId: Number(promotorId),
-        codigoPulep: codigoPulep || 'N/A',
-        ivaPct: Number(ivaPct),
-        pulepPct: Number(pulepPct),
-        moneda,
-        estado: 'ACTIVO',
-      });
-
-      // Clonar y persistir mapa vinculado para este evento
+      // Clonar el mapa de la plantilla elegida (se guardará en el servidor junto con el evento)
+      let mapaClonado: MapaRecinto | undefined;
       if (plantillaSeleccionada) {
         const factor = Number(multiplicadorPrecios) || 1.0;
-        const mapaClonado: MapaRecinto = {
+        mapaClonado = {
           imagenFondo: nuevaImagenFondoEvento || plantillaSeleccionada.mapa.imagenFondo,
           imagenFondoOpacidad: plantillaSeleccionada.mapa.imagenFondoOpacidad ?? 0.65,
           aforoGeneral: {
@@ -237,9 +215,31 @@ export const EventManager: React.FC<EventManagerProps> = ({
             precioBase: Number((f.precioBase * factor).toFixed(2)),
           })),
         };
-        const nuevoIdEstimado = eventos.length ? Math.max(...eventos.map((ev) => ev.id)) + 1 : 1;
-        localStorage.setItem(`biotickets_map_${nuevoIdEstimado}`, JSON.stringify(mapaClonado));
       }
+
+      await onCrearEvento({
+        nombre,
+        pais,
+        ciudad,
+        lugar,
+        direccion,
+        fecha,
+        horaApertura,
+        tipoEvento,
+        diasFeria: tipoEvento === 'FERIA_MULTIDIA' ? Number(diasFeria) : 1,
+        aforoMaximo: plantillaSeleccionada?.aforoTotal || Number(aforoMaximo),
+        descripcion: descripcion || `${nombre} en ${lugar}, ${ciudad}. Producción autorizada.`,
+        imagenBanner,
+        imagenTicket,
+        responsable,
+        promotorId: Number(promotorId),
+        codigoPulep: codigoPulep || 'N/A',
+        ivaPct: Number(ivaPct),
+        pulepPct: Number(pulepPct),
+        moneda,
+        estado: 'ACTIVO',
+      }, mapaClonado);
+
 
       setMensaje('¡Evento publicado y mapa de recinto vinculado exitosamente!');
       setNombre('');

@@ -73,30 +73,8 @@ export const obtenerNotificaciones = (): NotificacionItem[] => {
     // fallback
   }
 
-  // Notificaciones iniciales de bienvenida y simulación
-  const iniciales: NotificacionItem[] = [
-    {
-      id: 'notif-init-1',
-      tipo: 'INICIO_EVENTO',
-      titulo: '¡Cuenta regresiva para EuroTickets Tour 2026!',
-      mensaje: 'El evento comenzará en 48 horas en el WiZink Center. Las puertas abrirán a las 18:30.',
-      fecha: new Date(Date.now() - 3600000 * 2).toISOString(),
-      leida: false,
-      eventoId: 1,
-      eventoNombre: 'EuroTickets Tour 2026 - Concierto Apertura',
-    },
-    {
-      id: 'notif-init-2',
-      tipo: 'ASIENTO_RESERVADO',
-      titulo: 'Control Anti-Doble Venta Activo',
-      mensaje: 'Tus asientos seleccionados quedan protegidos con candado atómico durante 10 minutos.',
-      fecha: new Date(Date.now() - 3600000 * 12).toISOString(),
-      leida: true,
-      asientos: ['VIP-A1'],
-    },
-  ];
-  guardarNotificaciones(iniciales);
-  return iniciales;
+  // Sin avisos de ejemplo: la bandeja empieza vacía y solo muestra eventos reales de esta sesión.
+  return [];
 };
 
 export const guardarNotificaciones = (items: NotificacionItem[]) => {
