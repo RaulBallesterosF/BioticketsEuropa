@@ -14,11 +14,11 @@ export function App() {
     return raw ? JSON.parse(raw) : null;
   });
 
-  // Formulario Login / Setup inicial SuperAdmin
   const [needsSetup, setNeedsSetup] = useState(false);
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [setupToken, setSetupToken] = useState('');
   const [authError, setAuthError] = useState('');
   const [loadingAuth, setLoadingAuth] = useState(false);
 
@@ -30,7 +30,6 @@ export function App() {
       .catch(() => {});
   }, [portal]);
 
-  // 1. PORTAL PÚBLICO: Completamente aislado del código de administración y escáner
   if (portal === 'PUBLIC') {
     return <PublicStorefront />;
   }
@@ -45,7 +44,12 @@ export function App() {
         const setupRes = await fetch('/api/auth/bootstrap-admin', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ full_name: fullName, email, password })
+          body: JSON.stringify({
+            full_name: fullName,
+            email,
+            password,
+            setup_token: setupToken
+          })
         });
         const setupData = await setupRes.json();
         if (!setupRes.ok) throw new Error(setupData.error || 'Error creando administrador');
@@ -78,7 +82,6 @@ export function App() {
     setUser(null);
   };
 
-  // PANTALLA DE LOGIN OBLIGATORIO PARA ADMIN Y CONTROL DE ACCESO
   if (!token || !user) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
@@ -96,8 +99,8 @@ export function App() {
             </h1>
             <p className="text-xs text-slate-400">
               {portal === 'ADMIN'
-                ? 'admin_eurobiotickets.3imarketingdigital.com'
-                : 'access_eurobiotickets.3imarketingdigital.com'}
+                ? 'admin-eurobiotickets.3imarketingdigital.com'
+                : 'access-eurobiotickets.3imarketingdigital.com'}
             </p>
           </div>
 
@@ -110,16 +113,29 @@ export function App() {
 
           <form onSubmit={handleAuthSubmit} className="space-y-4 text-xs">
             {needsSetup && (
-              <div>
-                <label className="text-slate-400 block mb-1">Nombre Completo del Administrador</label>
-                <input
-                  type="text"
-                  required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white"
-                />
-              </div>
+              <>
+                <div>
+                  <label className="text-slate-400 block mb-1">Nombre Completo del Administrador</label>
+                  <input
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">Token de Autorización Inicial (ADMIN_SETUP_TOKEN)</label>
+                  <input
+                    type="password"
+                    required
+                    placeholder="Definido en variables de entorno"
+                    value={setupToken}
+                    onChange={(e) => setSetupToken(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white"
+                  />
+                </div>
+              </>
             )}
 
             <div>
@@ -134,7 +150,7 @@ export function App() {
             </div>
 
             <div>
-              <label className="text-slate-400 block mb-1">Contraseña</label>
+              <label className="text-slate-400 block mb-1">Contraseña (mín. 10 caracteres en alta inicial)</label>
               <input
                 type="password"
                 required
@@ -161,12 +177,10 @@ export function App() {
     );
   }
 
-  // 2. PORTAL ADMINISTRATIVO
   if (portal === 'ADMIN') {
     return <AdminDashboard token={token} user={user} onLogout={handleLogout} />;
   }
 
-  // 3. PORTAL DE CONTROL DE ACCESO (PUERTAS, TAQUILLAS, MANILLAS Y ESCARAPELAS)
   return (
     <div className="min-h-screen bg-slate-950 text-white">
       <header className="bg-slate-900 border-b border-slate-800 px-4 py-3 flex items-center justify-between">
