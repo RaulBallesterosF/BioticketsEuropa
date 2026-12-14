@@ -1,1662 +1,819 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef } from 'react';
 import {
-  Evento,
-  MapaRecinto,
-  FilaAsientos,
-  MesaEspecial,
-  PalcoVIP,
-  ZonaDePie,
-  FormaMesa,
-  ModoVentaPalco,
-} from '../types';
-import {
-  Compass,
-  Plus,
-  Trash2,
-  Copy,
-  Save,
-  Image as ImageIcon,
-  Layers,
-  Crown,
-  Coffee,
-  CheckCircle2,
-  Upload,
-  Calendar,
-  MousePointer,
-  Hand,
-  Settings2,
-  ZoomIn,
-  ZoomOut,
-  RefreshCw,
-  FileSpreadsheet,
-  Download,
-  Palette,
-  Eye,
-  Sliders,
-  Maximize2,
-  Grid,
-  Tag,
-  Building2,
-  Bookmark,
-  FilePlus,
-  Move,
-  Check,
-  X,
-  AlertCircle,
-  Armchair,
-  FolderOpen,
+  Layers, Plus, Trash2, Upload, Save, FolderOpen, CircleDot,
+  Square, Grid, Users, ZoomIn, ZoomOut, RotateCcw, Calculator
 } from 'lucide-react';
-import { PlantillaRecintoMaestro } from './EventManager';
+import {
+  EventZoneConfig,
+  MapSeatNode,
+  MapShapeDecoration,
+  VenueMapData,
+  VenueTemplateSummary,
+  ZoneType
+} from '../types';
 
 interface SeatMapStudioProps {
-  evento: Evento;
-  mapaActual: MapaRecinto;
-  onGuardar: (mapa: Partial<MapaRecinto>) => Promise<void>;
-  onActualizarEvento?: (cambios: Partial<Evento>) => Promise<void>;
-  onCambiarTab?: (tab: string) => void;
+  currency: 'EUR' | 'COP';
+  initialZones: EventZoneConfig[];
+  initialMap: VenueMapData;
+  templates: VenueTemplateSummary[];
+  onLoadTemplate: (templateId: string) => Promise<void>;
+  onSaveToLibrary: (
+    meta: { name: string; city: string; country: string },
+    mapData: VenueMapData,
+    totalCapacity: number
+  ) => Promise<void>;
+  onChange: (zones: EventZoneConfig[], mapData: VenueMapData) => void;
 }
-
-export type DisposicionSillasMesa = 'ALREDEDOR' | 'FRONTAL' | 'LATERALES' | 'HERRADURA';
-export type FormaMesaExtendida = FormaMesa | 'RECTANGULAR';
-
-export interface EsquemaTarifario {
-  preventa: number;
-  lanzamiento: number;
-  etapa1: number;
-  etapa2: number;
-  etapa3Full: number;
-  esCorporativo: boolean;
-  precioCorporativo?: number;
-  codigoPromoVIP?: string;
-  descuentoPromoPct?: number;
-}
-
-export interface PalcoStudio extends PalcoVIP {
-  numero?: string;
-  color?: string;
-  isSillaSuelta?: boolean;
-  tarifas?: EsquemaTarifario;
-}
-
-export interface MesaStudio extends MesaEspecial {
-  numero?: string;
-  color?: string;
-  ancho?: number;
-  alto?: number;
-  forma: FormaMesaExtendida;
-  disposicionSillas?: DisposicionSillasMesa;
-  tarifas?: EsquemaTarifario;
-}
-
-export interface ZonaStudio extends ZonaDePie {
-  numero?: string;
-  tarifas?: EsquemaTarifario;
-}
-
-type PuntoControl = 'nw' | 'ne' | 'se' | 'sw' | 'n' | 's' | 'e' | 'w';
-
-const PLANTILLAS_INICIALES_STUDIO: PlantillaRecintoMaestro[] = [
-  {
-    id: 'PLANTILLA-ARENA-360',
-    nombre: 'Arena Multieventos 360° - Formato Concierto',
-    recinto: 'Estadio Metropolitano / Movistar Arena',
-    ciudad: 'Madrid / Bogotá',
-    comentarios: 'Diseño arquitectónico con 2 zonas de pie en pista central, 20 palcos VIP perimetrales numerados y platea en herradura.',
-    aforoTotal: 5500,
-    totalPalcos: 20,
-    totalMesas: 10,
-    totalZonas: 2,
-    fechaCreacion: '2026-01-15',
-    mapa: {
-      imagenFondo: 'https://images.unsplash.com/photo-1501386761578-eac5c94b800a?auto=format&fit=crop&w=1600&q=80',
-      imagenFondoOpacidad: 0.65,
-      aforoGeneral: { total: 1000, vendidas: 0, precioBase: 45.0, nombre: 'Pista General' },
-      zonasDePie: [
-        { id: 'z-front', nombre: 'Front Stage Diamante', color: '#06b6d4', precioBase: 55.0, aforoMaximo: 600, vendidas: 0, x: 250, y: 120, ancho: 1100, alto: 160 },
-        { id: 'z-general', nombre: 'Pista General de Pie', color: '#38bdf8', precioBase: 40.0, aforoMaximo: 1800, vendidas: 0, x: 250, y: 310, ancho: 1100, alto: 180 },
-      ],
-      filas: [],
-      mesas: [],
-      palcos: [
-        { id: 'P-1', nombre: 'Palco Real', capacidad: 10, precioPalcoBase: 1200.0, modoVenta: 'COMPLETO', x: 260, y: 530, ancho: 140, alto: 90 },
-        { id: 'P-2', nombre: 'Palco Real', capacidad: 10, precioPalcoBase: 1200.0, modoVenta: 'COMPLETO', x: 430, y: 530, ancho: 140, alto: 90 },
-      ],
-    },
-  },
-];
 
 export const SeatMapStudio: React.FC<SeatMapStudioProps> = ({
-  evento,
-  mapaActual,
-  onGuardar,
-  onActualizarEvento,
-  onCambiarTab,
+  currency,
+  initialZones,
+  initialMap,
+  templates,
+  onLoadTemplate,
+  onSaveToLibrary,
+  onChange
 }) => {
-  const [modoVista, setModoVista] = useState<'editor' | 'preview'>('editor');
+  const [zones, setZones] = useState<EventZoneConfig[]>(initialZones);
+  const [mapData, setMapData] = useState<VenueMapData>(initialMap);
+  const [activeZoneId, setActiveZoneId] = useState<string>(initialZones[0]?.id || '');
+  const [zoom, setZoom] = useState<number>(0.85);
+  const [selectedTool, setSelectedTool] = useState<'SELECT' | 'ROW_BLOCK' | 'TABLE' | 'GA_ZONE' | 'STAGE'>('SELECT');
 
-  const [nombreMapa, setNombreMapa] = useState<string>(`Plano Oficial - ${evento.lugar}`);
-  const [comentariosMapa, setComentariosMapa] = useState<string>(
-    'Plano oficial calibrado. Aforo optimizado con palcos VIP y zonas generales.'
-  );
-  const [imagenFondo, setImagenFondo] = useState(mapaActual.imagenFondo || '');
-  const [bgPos, setBgPos] = useState({ x: 0, y: 0 });
-  const [bgSize, setBgSize] = useState({ w: 1600, h: 1000 });
-  const [imagenFondoOpacidad, setImagenFondoOpacidad] = useState(
-    mapaActual.imagenFondoOpacidad !== undefined ? mapaActual.imagenFondoOpacidad : 0.75
-  );
+  // Generador de formas prediseñadas
+  const [genRows, setGenRows] = useState(5);
+  const [genCols, setGenCols] = useState(10);
+  const [genStartRow, setGenStartRow] = useState('A');
+  const [genCurve, setGenCurve] = useState(0);
+  const [tableSeatsCount, setTableSeatsCount] = useState(8);
+  const [tableLabel, setTableLabel] = useState('Mesa 1');
 
-  const [palcos, setPalcos] = useState<PalcoStudio[]>((mapaActual.palcos || []) as PalcoStudio[]);
-  const [mesas, setMesas] = useState<MesaStudio[]>((mapaActual.mesas || []) as MesaStudio[]);
-  const [zonasDePie, setZonasDePie] = useState<ZonaStudio[]>((mapaActual.zonasDePie || []) as ZonaStudio[]);
-  const [filas, setFilas] = useState<FilaAsientos[]>(mapaActual.filas || []);
+  // Biblioteca de mapas
+  const [showLibraryModal, setShowLibraryModal] = useState(false);
+  const [templateName, setTemplateName] = useState('');
+  const [templateCity, setTemplateCity] = useState('Madrid');
+  const [templateCountry, setTemplateCountry] = useState('España');
 
-  // BIBLIOTECA DE PLANTILLAS
-  const [plantillas, setPlantillas] = useState<PlantillaRecintoMaestro[]>(() => {
-    try {
-      const guardadas = localStorage.getItem('biotickets_master_map_library');
-      if (guardadas) return JSON.parse(guardadas);
-    } catch {}
-    return PLANTILLAS_INICIALES_STUDIO;
-  });
+  // Arrastre de elementos en el lienzo
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragType, setDragType] = useState<'SEAT' | 'SHAPE' | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
 
-  const [modalBibliotecaAbierto, setModalBibliotecaAbierto] = useState(false);
+  const symbol = currency === 'EUR' ? '€' : 'COP $';
 
-  const palcosRef = useRef(palcos);
-  const mesasRef = useRef(mesas);
-  const zonasRef = useRef(zonasDePie);
-  useEffect(() => { palcosRef.current = palcos; }, [palcos]);
-  useEffect(() => { mesasRef.current = mesas; }, [mesas]);
-  useEffect(() => { zonasRef.current = zonasDePie; }, [zonasDePie]);
-
-  const [elementoSel, setElementoSel] = useState<{ tipo: 'palco' | 'mesa' | 'zona'; id: string } | null>(null);
-  const [previewSeleccionados, setPreviewSeleccionados] = useState<string[]>([]);
-
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [herramienta, setHerramienta] = useState<'seleccionar' | 'pan' | 'palco' | 'mesa' | 'silla' | 'zona'>('seleccionar');
-
-  const [formaMesaNueva, setFormaMesaNueva] = useState<FormaMesaExtendida>('REDONDA');
-  const [disposicionSillasNueva, setDisposicionSillasNueva] = useState<DisposicionSillasMesa>('ALREDEDOR');
-  const [sillasMesaNueva, setSillasMesaNueva] = useState<number>(6);
-  const [sillasSueltasPrecio, setSillasSueltasPrecio] = useState<number>(50.0);
-
-  const [tabSidebar, setTabSidebar] = useState<'herramientas' | 'fondo' | 'tarifas'>('herramientas');
-
-  const [guardando, setGuardando] = useState(false);
-  const [guardadoExito, setGuardadoExito] = useState(false);
-  const [mensajeNotif, setMensajeNotif] = useState<string | null>(null);
-  const [modalCsvAbierto, setModalCsvAbierto] = useState(false);
-
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const imgFondoRef = useRef<HTMLImageElement | null>(null);
-  const isDraggingRef = useRef(false);
-  const dragModeRef = useRef<'move' | 'resize' | null>(null);
-  const activeHandleRef = useRef<PuntoControl | null>(null);
-  const dragStartRef = useRef({ x: 0, y: 0 });
-  const elementInitialBoundsRef = useRef<{ x: number; y: number; w: number; h: number }>({ x: 0, y: 0, w: 0, h: 0 });
-  const drawingBoxRef = useRef<{ startX: number; startY: number; currentX: number; currentY: number } | null>(null);
-
-  const notificar = (msg: string) => {
-    setMensajeNotif(msg);
-    setTimeout(() => setMensajeNotif(null), 4000);
+  // Cálculo transparente: Base Neta + Comisión (% + Fija) + IVA = PVP Final Todo Incluido
+  const computeFinalPrice = (base: number, feePct: number, feeFix: number, taxPct: number) => {
+    const fee = base * (feePct / 100) + feeFix;
+    const tax = (base + fee) * (taxPct / 100);
+    return Number((base + fee + tax).toFixed(2));
   };
 
-  const handleNuevoMapaEnBlanco = () => {
-    if (window.confirm('¿Deseas iniciar un lienzo completamente en blanco? Se limpiará el mapa actual.')) {
-      setPalcos([]);
-      setMesas([]);
-      setZonasDePie([]);
-      setFilas([]);
-      setImagenFondo('');
-      imgFondoRef.current = null;
-      setElementoSel(null);
-      setPreviewSeleccionados([]);
-      setPan({ x: 0, y: 0 });
-      setZoom(1);
-      notificar('Lienzo en blanco inicializado.');
-    }
+  const syncUp = (nextZones: EventZoneConfig[], nextMap: VenueMapData) => {
+    setZones(nextZones);
+    setMapData(nextMap);
+    onChange(nextZones, nextMap);
   };
 
-  useEffect(() => {
-    if (!imagenFondo) {
-      imgFondoRef.current = null;
+  const recalculateZoneCapacities = (currentZones: EventZoneConfig[], nextMap: VenueMapData) => {
+    const updatedZones = currentZones.map((z) => {
+      if (z.zone_type === 'GENERAL_ADMISSION') return z;
+      const count = nextMap.seats.filter((s) => s.zone_id === z.id).length;
+      return { ...z, total_capacity: count };
+    });
+    syncUp(updatedZones, nextMap);
+  };
+
+  const handleAddZone = () => {
+    const id = `zone_${Date.now()}`;
+    const defaultTax = currency === 'EUR' ? 21 : 19;
+    const base = currency === 'EUR' ? 40 : 120000;
+    const newZone: EventZoneConfig = {
+      id,
+      tempId: id,
+      name: `Localidad ${zones.length + 1}`,
+      color: ['#2563EB', '#10B981', '#F59E0B', '#EC4899', '#8B5CF6', '#06B6D4'][zones.length % 6],
+      zone_type: 'SEATED',
+      sell_whole_table: false,
+      base_price: base,
+      service_fee_percent: 10,
+      service_fee_fixed: 0,
+      tax_percent: defaultTax,
+      final_public_price: computeFinalPrice(base, 10, 0, defaultTax),
+      total_capacity: 0
+    };
+    const updated = [...zones, newZone];
+    setActiveZoneId(id);
+    syncUp(updated, mapData);
+  };
+
+  const handleDeleteZone = (zoneId: string) => {
+    const hasSold = mapData.seats.some((s) => s.zone_id === zoneId && (s.status === 'SOLD' || s.status === 'RESERVED'));
+    if (hasSold) {
+      alert('No puedes eliminar una localidad que ya tiene asientos vendidos o reservados.');
       return;
     }
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.src = imagenFondo;
-    img.onload = () => {
-      imgFondoRef.current = img;
-      if (bgSize.w === 1600 && img.naturalWidth > 0) {
-        setBgSize({ w: img.naturalWidth, h: img.naturalHeight });
-      }
-      renderizar();
-    };
-  }, [imagenFondo]);
-
-  const handleReutilizarPlantilla = (p: PlantillaRecintoMaestro, soloReemplazarFondo = false) => {
-    if (!soloReemplazarFondo) {
-      setNombreMapa(p.nombre);
-      setComentariosMapa(p.comentarios);
-      setPalcos((p.mapa.palcos || []) as PalcoStudio[]);
-      setMesas((p.mapa.mesas || []) as MesaStudio[]);
-      setZonasDePie((p.mapa.zonasDePie || []) as ZonaStudio[]);
-      setFilas(p.mapa.filas || []);
-      setImagenFondo(p.mapa.imagenFondo || '');
-      setImagenFondoOpacidad(p.mapa.imagenFondoOpacidad ?? 0.75);
-      notificar(`Plantilla "${p.nombre}" cargada con todas sus localidades.`);
-    } else {
-      setImagenFondo(p.mapa.imagenFondo || '');
-      notificar('Imagen de fondo actualizada conservando palcos y zonas intactos.');
-    }
-    setModalBibliotecaAbierto(false);
+    const nextZones = zones.filter((z) => z.id !== zoneId);
+    const nextSeats = mapData.seats.filter((s) => s.zone_id !== zoneId);
+    const nextShapes = mapData.shapes.filter((sh) => sh.zone_id !== zoneId);
+    if (activeZoneId === zoneId) setActiveZoneId(nextZones[0]?.id || '');
+    syncUp(nextZones, { ...mapData, seats: nextSeats, shapes: nextShapes });
   };
 
-  const handleGuardarEnBiblioteca = () => {
-    const totalAforo =
-      zonasDePie.reduce((acc, z) => acc + (z.aforoMaximo || 0), 0) +
-      palcos.reduce((acc, p) => acc + (p.capacidad || 0), 0) +
-      mesas.reduce((acc, m) => acc + (m.sillas || 0), 0);
-
-    const nuevaPlantilla: PlantillaRecintoMaestro = {
-      id: `MAP-${Date.now()}`,
-      nombre: nombreMapa,
-      recinto: evento.lugar,
-      ciudad: evento.ciudad,
-      comentarios: comentariosMapa,
-      aforoTotal: totalAforo || 1000,
-      totalPalcos: palcos.length,
-      totalMesas: mesas.length,
-      totalZonas: zonasDePie.length,
-      fechaCreacion: new Date().toLocaleDateString('es-ES'),
-      mapa: {
-        imagenFondo,
-        imagenFondoOpacidad,
-        aforoGeneral: mapaActual.aforoGeneral,
-        filas,
-        mesas,
-        palcos,
-        zonasDePie,
-      },
-    };
-
-    const filtradas = plantillas.filter((p) => p.id !== nuevaPlantilla.id);
-    const actualizadas = [nuevaPlantilla, ...filtradas];
-    setPlantillas(actualizadas);
-    localStorage.setItem('biotickets_master_map_library', JSON.stringify(actualizadas));
-    notificar(`¡Mapa "${nombreMapa}" guardado en la biblioteca maestra!`);
-  };
-
-  const toVirtualCoords = (clientX: number, clientY: number) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return { x: 0, y: 0 };
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
-    const internalX = (clientX - rect.left) * scaleX;
-    const internalY = (clientY - rect.top) * scaleY;
-    return {
-      x: (internalX - pan.x) / zoom,
-      y: (internalY - pan.y) / zoom,
-    };
-  };
-
-  const getHandles = (x: number, y: number, w: number, h: number): Record<PuntoControl, { x: number; y: number }> => {
-    return {
-      nw: { x, y },
-      n: { x: x + w / 2, y },
-      ne: { x: x + w, y },
-      e: { x: x + w, y: y + h / 2 },
-      se: { x: x + w, y: y + h },
-      s: { x: x + w / 2, y: y + h },
-      sw: { x, y: y + h },
-      w: { x, y: y + h / 2 },
-    };
-  };
-
-  const dibujarPoligono = (
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-    radio: number,
-    lados: number,
-    rotacionOffset = 0
-  ) => {
-    ctx.beginPath();
-    for (let i = 0; i < lados; i++) {
-      const angulo = (i * 2 * Math.PI) / lados + rotacionOffset;
-      const px = cx + radio * Math.cos(angulo);
-      const py = cy + radio * Math.sin(angulo);
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-  };
-
-  const renderizar = useCallback(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const canvasW = canvas.width;
-    const canvasH = canvas.height;
-
-    ctx.save();
-    ctx.clearRect(0, 0, canvasW, canvasH);
-
-    ctx.fillStyle = '#060913';
-    ctx.fillRect(0, 0, canvasW, canvasH);
-
-    ctx.translate(pan.x, pan.y);
-    ctx.scale(zoom, zoom);
-
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
-    ctx.lineWidth = 1 / zoom;
-    for (let x = -1000; x < 2600; x += 40) {
-      ctx.beginPath();
-      ctx.moveTo(x, -1000);
-      ctx.lineTo(x, 2000);
-      ctx.stroke();
-    }
-    for (let y = -1000; y < 2000; y += 40) {
-      ctx.beginPath();
-      ctx.moveTo(-1000, y);
-      ctx.lineTo(2600, y);
-      ctx.stroke();
-    }
-
-    if (imgFondoRef.current) {
-      ctx.save();
-      ctx.globalAlpha = imagenFondoOpacidad;
-      ctx.drawImage(imgFondoRef.current, bgPos.x, bgPos.y, bgSize.w, bgSize.h);
-      ctx.restore();
-
-      if (modoVista === 'editor' && tabSidebar === 'fondo') {
-        ctx.strokeStyle = 'rgba(99, 102, 241, 0.6)';
-        ctx.lineWidth = 2 / zoom;
-        ctx.setLineDash([8, 6]);
-        ctx.strokeRect(bgPos.x, bgPos.y, bgSize.w, bgSize.h);
-        ctx.setLineDash([]);
-      }
-    }
-
-    // Zonas de Pie
-    zonasRef.current.forEach((z) => {
-      const esSel = elementoSel?.tipo === 'zona' && elementoSel.id === z.id;
-      const esPreviewSel = previewSeleccionados.includes(z.id);
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.roundRect(z.x, z.y, z.ancho, z.alto, 8);
-
-      if (modoVista === 'preview') {
-        if (esPreviewSel) {
-          ctx.fillStyle = 'rgba(16, 185, 129, 0.75)';
-          ctx.strokeStyle = '#10b981';
-          ctx.lineWidth = 3;
-        } else {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
-          ctx.strokeStyle = z.color || '#38bdf8';
-          ctx.lineWidth = 1.8;
-        }
-      } else {
-        ctx.fillStyle = esSel ? `${z.color || '#38bdf8'}55` : `${z.color || '#38bdf8'}26`;
-        ctx.strokeStyle = esSel ? '#ffffff' : z.color || '#38bdf8';
-        ctx.lineWidth = esSel ? 3 : 1.8;
-      }
-
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 18px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const numZona = z.numero || z.nombre.replace(/\D/g, '') || 'Z';
-      ctx.fillText(numZona, z.x + z.ancho / 2, z.y + z.alto / 2);
-      ctx.restore();
-
-      if (modoVista === 'editor' && esSel) {
-        dibujarHandles(ctx, z.x, z.y, z.ancho, z.alto);
-      }
+  const updateZoneField = (zoneId: string, field: keyof EventZoneConfig, value: any) => {
+    const updated = zones.map((z) => {
+      if (z.id !== zoneId) return z;
+      const next = { ...z, [field]: value };
+      next.final_public_price = computeFinalPrice(
+        Number(next.base_price),
+        Number(next.service_fee_percent),
+        Number(next.service_fee_fixed),
+        Number(next.tax_percent)
+      );
+      return next;
     });
 
-    // Palcos y Sillas Sueltas (SOLO NÚMERO LIMPIO)
-    palcosRef.current.forEach((p) => {
-      const px = p.x || 100;
-      const py = p.y || 100;
-      const pw = p.ancho || (p.isSillaSuelta ? 34 : 150);
-      const ph = p.alto || (p.isSillaSuelta ? 34 : 85);
-      const colorPalco = p.color || (p.isSillaSuelta ? '#38bdf8' : '#eab308');
-      const esSel = elementoSel?.tipo === 'palco' && elementoSel.id === p.id;
-      const esPreviewSel = previewSeleccionados.includes(p.id);
-
-      ctx.save();
-      ctx.beginPath();
-      if (p.isSillaSuelta) {
-        ctx.arc(px + pw / 2, py + ph / 2, pw / 2, 0, Math.PI * 2);
-      } else {
-        ctx.roundRect(px, py, pw, ph, 8);
+    // Sincronizar etiqueta si es una forma de admisión general
+    const nextShapes = mapData.shapes.map((sh) => {
+      if (sh.type === 'GENERAL_ZONE' && sh.zone_id === zoneId) {
+        const zObj = updated.find((item) => item.id === zoneId);
+        return {
+          ...sh,
+          color: zObj?.color || sh.color,
+          label: `${zObj?.name || 'ZONA GENERAL'} (${zObj?.total_capacity || 0} cupos)`
+        };
       }
-
-      if (modoVista === 'preview') {
-        if (esPreviewSel) {
-          ctx.fillStyle = 'rgba(16, 185, 129, 0.75)';
-          ctx.strokeStyle = '#10b981';
-          ctx.lineWidth = 3;
-        } else {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
-          ctx.strokeStyle = colorPalco;
-          ctx.lineWidth = 1.8;
-        }
-      } else {
-        ctx.fillStyle = esSel ? `${colorPalco}66` : `${colorPalco}26`;
-        ctx.strokeStyle = esSel ? '#ffffff' : colorPalco;
-        ctx.lineWidth = esSel ? 3 : 1.8;
-      }
-
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = modoVista === 'preview' && esPreviewSel ? '#ffffff' : colorPalco;
-      ctx.font = p.isSillaSuelta ? 'bold 12px system-ui, sans-serif' : 'bold 22px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const numMostrar = p.numero || p.id.replace(/\D/g, '') || '1';
-      ctx.fillText(numMostrar, px + pw / 2, py + ph / 2);
-      ctx.restore();
-
-      if (modoVista === 'editor' && esSel) {
-        dibujarHandles(ctx, px, py, pw, ph);
-      }
+      return sh;
     });
 
-    // Mesas con Disposición Geométrica
-    mesasRef.current.forEach((m) => {
-      const mx = m.x || 300;
-      const my = m.y || 300;
-      const mw = m.ancho || 90;
-      const mh = m.alto || 90;
-      const colorMesa = m.color || '#6366f1';
-      const esSel = elementoSel?.tipo === 'mesa' && elementoSel.id === m.id;
-      const esPreviewSel = previewSeleccionados.includes(m.id);
-      const radioMesa = mw / 2;
-
-      ctx.save();
-      ctx.beginPath();
-      switch (m.forma) {
-        case 'CUADRADA':
-        case 'RECTANGULAR':
-          ctx.roundRect(mx, my, mw, mh, 8);
-          break;
-        case 'HEXAGONAL':
-          dibujarPoligono(ctx, mx + mw / 2, my + mh / 2, radioMesa, 6, Math.PI / 6);
-          break;
-        case 'OCTOGONAL':
-          dibujarPoligono(ctx, mx + mw / 2, my + mh / 2, radioMesa, 8, Math.PI / 8);
-          break;
-        case 'REDONDA':
-        default:
-          ctx.ellipse(mx + mw / 2, my + mh / 2, mw / 2, mh / 2, 0, 0, Math.PI * 2);
-          break;
-      }
-
-      if (modoVista === 'preview') {
-        if (esPreviewSel) {
-          ctx.fillStyle = 'rgba(16, 185, 129, 0.75)';
-          ctx.strokeStyle = '#10b981';
-          ctx.lineWidth = 3;
-        } else {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
-          ctx.strokeStyle = colorMesa;
-          ctx.lineWidth = 1.8;
-        }
-      } else {
-        ctx.fillStyle = esSel ? `${colorMesa}66` : `${colorMesa}26`;
-        ctx.strokeStyle = esSel ? '#ffffff' : colorMesa;
-        ctx.lineWidth = esSel ? 3 : 1.8;
-      }
-
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 18px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const numMesa = m.numero || m.id.replace(/\D/g, '') || '1';
-      ctx.fillText(numMesa, mx + mw / 2, my + mh / 2);
-      ctx.restore();
-
-      const totalSillas = m.sillas || 4;
-      const disp = m.disposicionSillas || 'ALREDEDOR';
-      const radSilla = 6;
-
-      for (let s = 0; s < totalSillas; s++) {
-        let sx = 0;
-        let sy = 0;
-
-        if (disp === 'FRONTAL') {
-          const spacing = mw / (totalSillas + 1);
-          sx = mx + spacing * (s + 1);
-          sy = my + mh + 12;
-        } else if (disp === 'LATERALES') {
-          const mitad = Math.ceil(totalSillas / 2);
-          if (s < mitad) {
-            const spacing = mh / (mitad + 1);
-            sx = mx - 12;
-            sy = my + spacing * (s + 1);
-          } else {
-            const spacing = mh / (totalSillas - mitad + 1);
-            sx = mx + mw + 12;
-            sy = my + spacing * (s - mitad + 1);
-          }
-        } else if (disp === 'HERRADURA') {
-          const ang = (s * Math.PI) / (totalSillas - 1 || 1) + Math.PI;
-          sx = mx + mw / 2 + Math.cos(ang) * (radioMesa + 14);
-          sy = my + mh / 2 + Math.sin(ang) * (radioMesa + 14);
-        } else {
-          const ang = (s * 2 * Math.PI) / totalSillas - Math.PI / 2;
-          sx = mx + mw / 2 + Math.cos(ang) * (radioMesa + 14);
-          sy = my + mh / 2 + Math.sin(ang) * (radioMesa + 14);
-        }
-
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(sx, sy, radSilla, 0, Math.PI * 2);
-        ctx.fillStyle = '#0f172a';
-        ctx.strokeStyle = colorMesa;
-        ctx.lineWidth = 1.2;
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 7px monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(`${s + 1}`, sx, sy);
-        ctx.restore();
-      }
-
-      if (modoVista === 'editor' && esSel) {
-        dibujarHandles(ctx, mx, my, mw, mh);
-      }
-    });
-
-    if (drawingBoxRef.current && modoVista === 'editor') {
-      const db = drawingBoxRef.current;
-      const bx = Math.min(db.startX, db.currentX);
-      const by = Math.min(db.startY, db.currentY);
-      const bw = Math.abs(db.currentX - db.startX);
-      const bh = Math.abs(db.currentY - db.startY);
-
-      ctx.save();
-      ctx.fillStyle = 'rgba(234, 179, 8, 0.25)';
-      ctx.strokeStyle = '#eab308';
-      ctx.lineWidth = 2 / zoom;
-      ctx.setLineDash([6, 4]);
-      ctx.strokeRect(bx, by, bw, bh);
-      ctx.fillRect(bx, by, bw, bh);
-      ctx.restore();
-    }
-
-    ctx.restore();
-  }, [
-    modoVista,
-    imagenFondoOpacidad,
-    bgPos,
-    bgSize,
-    elementoSel,
-    previewSeleccionados,
-    zoom,
-    pan,
-    tabSidebar,
-    evento.moneda,
-  ]);
-
-  const dibujarHandles = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) => {
-    const handles = getHandles(x, y, w, h);
-    const size = 9 / zoom;
-
-    ctx.save();
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 1.5 / zoom;
-    ctx.strokeRect(x, y, w, h);
-
-    ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = '#0284c7';
-    ctx.lineWidth = 1.5 / zoom;
-
-    Object.values(handles).forEach((pos) => {
-      ctx.beginPath();
-      ctx.fillRect(pos.x - size / 2, pos.y - size / 2, size, size);
-      ctx.strokeRect(pos.x - size / 2, pos.y - size / 2, size, size);
-    });
-    ctx.restore();
+    syncUp(updated, { ...mapData, shapes: nextShapes });
   };
 
-  useEffect(() => {
-    renderizar();
-  }, [renderizar, palcos, mesas, zonasDePie]);
-
-  const detectarPuntoControl = (
-    mx: number,
-    my: number,
-    x: number,
-    y: number,
-    w: number,
-    h: number
-  ): PuntoControl | null => {
-    const handles = getHandles(x, y, w, h);
-    const tolerance = 12 / zoom;
-
-    for (const [key, pos] of Object.entries(handles) as [PuntoControl, { x: number; y: number }][]) {
-      if (Math.abs(mx - pos.x) <= tolerance && Math.abs(my - pos.y) <= tolerance) {
-        return key;
-      }
-    }
-    return null;
+  const handleBackgroundUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      syncUp(zones, { ...mapData, backgroundImage: reader.result as string });
+    };
+    reader.readAsDataURL(file);
   };
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const { x, y } = toVirtualCoords(e.clientX, e.clientY);
+  const handleCanvasClick = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (selectedTool === 'SELECT' || !svgRef.current) return;
+    const rect = svgRef.current.getBoundingClientRect();
+    const clickX = Math.round((e.clientX - rect.left) / zoom);
+    const clickY = Math.round((e.clientY - rect.top) / zoom);
 
-    if (modoVista === 'preview') {
-      for (const p of [...palcosRef.current].reverse()) {
-        const px = p.x || 0;
-        const py = p.y || 0;
-        const pw = p.ancho || (p.isSillaSuelta ? 34 : 150);
-        const ph = p.alto || (p.isSillaSuelta ? 34 : 85);
-        if (x >= px && x <= px + pw && y >= py && y <= py + ph) {
-          setPreviewSeleccionados((prev) =>
-            prev.includes(p.id) ? prev.filter((id) => id !== p.id) : [...prev, p.id]
-          );
-          return;
-        }
-      }
-      for (const z of [...zonasRef.current].reverse()) {
-        if (x >= z.x && x <= z.x + z.ancho && y >= z.y && y <= z.y + z.alto) {
-          setPreviewSeleccionados((prev) =>
-            prev.includes(z.id) ? prev.filter((id) => id !== z.id) : [...prev, z.id]
-          );
-          return;
-        }
-      }
+    if (selectedTool === 'STAGE') {
+      const stage: MapShapeDecoration = {
+        id: `shape_${Date.now()}`,
+        type: 'STAGE',
+        label: 'ESCENARIO',
+        x: clickX - 180,
+        y: clickY - 40,
+        width: 360,
+        height: 80,
+        color: '#1E293B'
+      };
+      syncUp(zones, { ...mapData, shapes: [...mapData.shapes, stage] });
+      setSelectedTool('SELECT');
       return;
     }
 
-    if (herramienta === 'pan' || e.button === 1) {
-      isDraggingRef.current = true;
-      dragModeRef.current = null;
-      dragStartRef.current = { x: e.clientX - pan.x, y: e.clientY - pan.y };
+    if (!activeZoneId) {
+      alert('Crea o selecciona primero una Localidad en el panel izquierdo.');
       return;
     }
 
-    if (['palco', 'mesa', 'silla', 'zona'].includes(herramienta)) {
-      drawingBoxRef.current = { startX: x, startY: y, currentX: x, currentY: y };
-      renderizar();
-      return;
+    if (selectedTool === 'ROW_BLOCK') {
+      const newSeats: MapSeatNode[] = [];
+      const startCode = genStartRow.toUpperCase().charCodeAt(0) || 65;
+
+      for (let r = 0; r < genRows; r++) {
+        const rowName = String.fromCharCode(startCode + r);
+        for (let c = 0; c < genCols; c++) {
+          const offsetFromCenter = c - (genCols - 1) / 2;
+          const curveOffsetY = Math.pow(offsetFromCenter, 2) * (genCurve * 0.4);
+          newSeats.push({
+            id: `seat_${Date.now()}_${r}_${c}`,
+            zone_id: activeZoneId,
+            seat_type: 'SEAT',
+            row_label: rowName,
+            seat_label: `${c + 1}`,
+            pos_x: Math.round(clickX + c * 28),
+            pos_y: Math.round(clickY + r * 28 + curveOffsetY),
+            status: 'AVAILABLE'
+          });
+        }
+      }
+      const nextMap = { ...mapData, seats: [...mapData.seats, ...newSeats] };
+      recalculateZoneCapacities(zones, nextMap);
+      setSelectedTool('SELECT');
     }
 
-    if (elementoSel) {
-      let b = { x: 0, y: 0, w: 0, h: 0 };
-      if (elementoSel.tipo === 'palco') {
-        const p = palcosRef.current.find((it) => it.id === elementoSel.id);
-        if (p) b = { x: p.x || 0, y: p.y || 0, w: p.ancho || (p.isSillaSuelta ? 34 : 150), h: p.alto || (p.isSillaSuelta ? 34 : 85) };
-      } else if (elementoSel.tipo === 'zona') {
-        const z = zonasRef.current.find((it) => it.id === elementoSel.id);
-        if (z) b = { x: z.x, y: z.y, w: z.ancho, h: z.alto };
-      } else if (elementoSel.tipo === 'mesa') {
-        const m = mesasRef.current.find((it) => it.id === elementoSel.id);
-        if (m) b = { x: m.x || 0, y: m.y || 0, w: m.ancho || 90, h: m.alto || 90 };
+    if (selectedTool === 'TABLE') {
+      const radius = 38;
+      const newSeats: MapSeatNode[] = [];
+      for (let i = 0; i < tableSeatsCount; i++) {
+        const angle = (2 * Math.PI * i) / tableSeatsCount;
+        newSeats.push({
+          id: `tbl_${Date.now()}_${i}`,
+          zone_id: activeZoneId,
+          seat_type: 'TABLE_SEAT',
+          table_group: tableLabel,
+          row_label: tableLabel,
+          seat_label: `S${i + 1}`,
+          pos_x: Math.round(clickX + radius * Math.cos(angle)),
+          pos_y: Math.round(clickY + radius * Math.sin(angle)),
+          status: 'AVAILABLE'
+        });
       }
-
-      const clickedHandle = detectarPuntoControl(x, y, b.x, b.y, b.w, b.h);
-      if (clickedHandle) {
-        isDraggingRef.current = true;
-        dragModeRef.current = 'resize';
-        activeHandleRef.current = clickedHandle;
-        dragStartRef.current = { x, y };
-        elementInitialBoundsRef.current = b;
-        return;
-      }
+      const tableCircle: MapShapeDecoration = {
+        id: `tshape_${Date.now()}`,
+        type: 'CIRCLE',
+        label: tableLabel,
+        x: clickX - 24,
+        y: clickY - 24,
+        width: 48,
+        height: 48,
+        color: '#334155'
+      };
+      const nextMap = {
+        ...mapData,
+        shapes: [...mapData.shapes, tableCircle],
+        seats: [...mapData.seats, ...newSeats]
+      };
+      recalculateZoneCapacities(zones, nextMap);
+      setSelectedTool('SELECT');
     }
 
-    for (const p of [...palcosRef.current].reverse()) {
-      const px = p.x || 0;
-      const py = p.y || 0;
-      const pw = p.ancho || (p.isSillaSuelta ? 34 : 150);
-      const ph = p.alto || (p.isSillaSuelta ? 34 : 85);
-      if (x >= px && x <= px + pw && y >= py && y <= py + ph) {
-        setElementoSel({ tipo: 'palco', id: p.id });
-        isDraggingRef.current = true;
-        dragModeRef.current = 'move';
-        dragStartRef.current = { x: x - px, y: y - py };
-        return;
-      }
+    if (selectedTool === 'GA_ZONE') {
+      const zoneObj = zones.find((z) => z.id === activeZoneId);
+      const gaShape: MapShapeDecoration = {
+        id: `ga_${Date.now()}`,
+        type: 'GENERAL_ZONE',
+        label: `${zoneObj?.name || 'ZONA GENERAL'} (${zoneObj?.total_capacity || 100} cupos)`,
+        zone_id: activeZoneId,
+        x: clickX - 120,
+        y: clickY - 70,
+        width: 240,
+        height: 140,
+        color: zoneObj?.color || '#10B981'
+      };
+      syncUp(zones, { ...mapData, shapes: [...mapData.shapes, gaShape] });
+      setSelectedTool('SELECT');
     }
-
-    for (const z of [...zonasRef.current].reverse()) {
-      if (x >= z.x && x <= z.x + z.ancho && y >= z.y && y <= z.y + z.alto) {
-        setElementoSel({ tipo: 'zona', id: z.id });
-        isDraggingRef.current = true;
-        dragModeRef.current = 'move';
-        dragStartRef.current = { x: x - z.x, y: y - z.y };
-        return;
-      }
-    }
-
-    for (const m of [...mesasRef.current].reverse()) {
-      const mx = m.x || 0;
-      const my = m.y || 0;
-      const mw = m.ancho || 90;
-      const mh = m.alto || 90;
-      if (x >= mx && x <= mx + mw && y >= my && y <= my + mh) {
-        setElementoSel({ tipo: 'mesa', id: m.id });
-        isDraggingRef.current = true;
-        dragModeRef.current = 'move';
-        dragStartRef.current = { x: x - mx, y: y - my };
-        return;
-      }
-    }
-
-    setElementoSel(null);
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (herramienta === 'pan' && isDraggingRef.current) {
-      setPan({
-        x: e.clientX - dragStartRef.current.x,
-        y: e.clientY - dragStartRef.current.y,
+  // Doble clic sobre asiento en el editor: alternar entre Disponible y Bloqueado (Cortesía/Producción)
+  const toggleSeatAdminBlock = (seatId: string) => {
+    const nextSeats = mapData.seats.map((s) => {
+      if (s.id !== seatId || s.status === 'SOLD' || s.status === 'RESERVED') return s;
+      return { ...s, status: s.status === 'BLOCKED' ? 'AVAILABLE' : ('BLOCKED' as const) };
+    });
+    syncUp(zones, { ...mapData, seats: nextSeats });
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (!draggingId || !dragType || !svgRef.current) return;
+    const rect = svgRef.current.getBoundingClientRect();
+    const x = Math.round((e.clientX - rect.left) / zoom);
+    const y = Math.round((e.clientY - rect.top) / zoom);
+
+    if (dragType === 'SEAT') {
+      setMapData({
+        ...mapData,
+        seats: mapData.seats.map((s) => (s.id === draggingId ? { ...s, pos_x: x, pos_y: y } : s))
       });
-      return;
-    }
-
-    const { x, y } = toVirtualCoords(e.clientX, e.clientY);
-
-    if (drawingBoxRef.current) {
-      drawingBoxRef.current.currentX = x;
-      drawingBoxRef.current.currentY = y;
-      renderizar();
-      return;
-    }
-
-    if (isDraggingRef.current && elementoSel) {
-      if (dragModeRef.current === 'resize' && activeHandleRef.current) {
-        const handle = activeHandleRef.current;
-        const b = elementInitialBoundsRef.current;
-        const dx = x - dragStartRef.current.x;
-        const dy = y - dragStartRef.current.y;
-
-        let newX = b.x;
-        let newY = b.y;
-        let newW = b.w;
-        let newH = b.h;
-
-        if (handle.includes('e')) newW = Math.max(20, b.w + dx);
-        if (handle.includes('s')) newH = Math.max(20, b.h + dy);
-        if (handle.includes('w')) {
-          const wCalc = Math.max(20, b.w - dx);
-          newX = b.x + (b.w - wCalc);
-          newW = wCalc;
-        }
-        if (handle.includes('n')) {
-          const hCalc = Math.max(20, b.h - dy);
-          newY = b.y + (b.h - hCalc);
-          newH = hCalc;
-        }
-
-        if (elementoSel.tipo === 'palco') {
-          palcosRef.current = palcosRef.current.map((p) =>
-            p.id === elementoSel.id ? { ...p, x: newX, y: newY, ancho: newW, alto: newH } : p
-          );
-        } else if (elementoSel.tipo === 'zona') {
-          zonasRef.current = zonasRef.current.map((z) =>
-            z.id === elementoSel.id ? { ...z, x: newX, y: newY, ancho: newW, alto: newH } : z
-          );
-        } else if (elementoSel.tipo === 'mesa') {
-          mesasRef.current = mesasRef.current.map((m) =>
-            m.id === elementoSel.id ? { ...m, x: newX, y: newY, ancho: newW, alto: newH } : m
-          );
-        }
-        renderizar();
-        return;
-      }
-
-      if (dragModeRef.current === 'move') {
-        const nx = Math.round(x - dragStartRef.current.x);
-        const ny = Math.round(y - dragStartRef.current.y);
-
-        if (elementoSel.tipo === 'palco') {
-          palcosRef.current = palcosRef.current.map((p) => (p.id === elementoSel.id ? { ...p, x: nx, y: ny } : p));
-        } else if (elementoSel.tipo === 'zona') {
-          zonasRef.current = zonasRef.current.map((z) => (z.id === elementoSel.id ? { ...z, x: nx, y: ny } : z));
-        } else if (elementoSel.tipo === 'mesa') {
-          mesasRef.current = mesasRef.current.map((m) => (m.id === elementoSel.id ? { ...m, x: nx, y: ny } : m));
-        }
-        renderizar();
-      }
-    }
-  };
-
-  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    e.currentTarget.releasePointerCapture(e.pointerId);
-
-    if (drawingBoxRef.current) {
-      const db = drawingBoxRef.current;
-      const rx = Math.round(Math.min(db.startX, db.currentX));
-      const ry = Math.round(Math.min(db.startY, db.currentY));
-      const rw = Math.round(Math.abs(db.currentX - db.startX));
-      const rh = Math.round(Math.abs(db.currentY - db.startY));
-
-      const wFinal = rw > 15 ? rw : herramienta === 'silla' ? 34 : herramienta === 'mesa' ? 90 : 150;
-      const hFinal = rh > 15 ? rh : herramienta === 'silla' ? 34 : herramienta === 'mesa' ? 90 : 85;
-
-      if (herramienta === 'palco') {
-        const num = `${palcosRef.current.length + 1}`;
-        const nuevoPalco: PalcoStudio = {
-          id: `P-${num}-${Date.now().toString().slice(-4)}`,
-          numero: num,
-          nombre: 'Palco Diamante',
-          capacidad: 8,
-          sillasAdicionales: 0,
-          precioPalcoBase: 800.0,
-          modoVenta: 'COMPLETO',
-          color: '#eab308',
-          x: rx,
-          y: ry,
-          ancho: wFinal,
-          alto: hFinal,
-        };
-        const actualizados = [...palcosRef.current, nuevoPalco];
-        palcosRef.current = actualizados;
-        setPalcos(actualizados);
-        setElementoSel({ tipo: 'palco', id: nuevoPalco.id });
-      } else if (herramienta === 'silla') {
-        const num = `${palcosRef.current.filter((p) => p.isSillaSuelta).length + 1}`;
-        const nuevaSilla: PalcoStudio = {
-          id: `S-${num}-${Date.now().toString().slice(-4)}`,
-          numero: num,
-          nombre: 'Silla Individual',
-          capacidad: 1,
-          isSillaSuelta: true,
-          sillasAdicionales: 0,
-          precioPalcoBase: sillasSueltasPrecio,
-          modoVenta: 'INDIVIDUAL',
-          precioSillaIndividual: sillasSueltasPrecio,
-          color: '#38bdf8',
-          x: rx,
-          y: ry,
-          ancho: 34,
-          alto: 34,
-        };
-        const actualizados = [...palcosRef.current, nuevaSilla];
-        palcosRef.current = actualizados;
-        setPalcos(actualizados);
-        setElementoSel({ tipo: 'palco', id: nuevaSilla.id });
-      } else if (herramienta === 'mesa') {
-        const num = `${mesasRef.current.length + 1}`;
-        const nuevaMesa: MesaStudio = {
-          id: `M-${num}-${Date.now().toString().slice(-4)}`,
-          numero: num,
-          nombre: 'Mesa VIP',
-          forma: formaMesaNueva,
-          disposicionSillas: disposicionSillasNueva,
-          sillas: sillasMesaNueva,
-          precioSillaBase: 60.0,
-          color: '#6366f1',
-          x: rx,
-          y: ry,
-          ancho: wFinal,
-          alto: hFinal,
-        };
-        const actualizadas = [...mesasRef.current, nuevaMesa];
-        mesasRef.current = actualizadas;
-        setMesas(actualizadas);
-        setElementoSel({ tipo: 'mesa', id: nuevaMesa.id });
-      } else if (herramienta === 'zona') {
-        const num = `${zonasRef.current.length + 1}`;
-        const nuevaZona: ZonaStudio = {
-          id: `Z-${Date.now().toString().slice(-4)}`,
-          numero: num,
-          nombre: `Pista General #${num}`,
-          color: '#38bdf8',
-          precioBase: 45.0,
-          aforoMaximo: 250,
-          vendidas: 0,
-          x: rx,
-          y: ry,
-          ancho: wFinal,
-          alto: hFinal,
-        };
-        const actualizadas = [...zonasRef.current, nuevaZona];
-        zonasRef.current = actualizadas;
-        setZonasDePie(actualizadas);
-        setElementoSel({ tipo: 'zona', id: nuevaZona.id });
-      }
-
-      drawingBoxRef.current = null;
-      setHerramienta('seleccionar');
-    }
-
-    if (isDraggingRef.current) {
-      setPalcos([...palcosRef.current]);
-      setMesas([...mesasRef.current]);
-      setZonasDePie([...zonasRef.current]);
-    }
-
-    isDraggingRef.current = false;
-    dragModeRef.current = null;
-    activeHandleRef.current = null;
-  };
-
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.08 : 0.92;
-    setZoom((prev) => Math.min(3.0, Math.max(0.3, Number((prev * factor).toFixed(2)))));
-  };
-
-  const handleGuardarDefinitivo = async () => {
-    setGuardando(true);
-    setGuardadoExito(false);
-    try {
-      await onGuardar({
-        imagenFondo,
-        imagenFondoOpacidad,
-        filas,
-        mesas,
-        palcos,
-        zonasDePie,
+    } else if (dragType === 'SHAPE') {
+      setMapData({
+        ...mapData,
+        shapes: mapData.shapes.map((sh) =>
+          sh.id === draggingId ? { ...sh, x: x - sh.width / 2, y: y - sh.height / 2 } : sh
+        )
       });
-      setGuardadoExito(true);
-      notificar('¡Mapa guardado y publicado con éxito!');
-      setTimeout(() => setGuardadoExito(false), 3000);
-    } finally {
-      setGuardando(false);
     }
   };
 
-  const palcoActivo = palcos.find((p) => p.id === elementoSel?.id);
-  const zonaActiva = zonasDePie.find((z) => z.id === elementoSel?.id);
-  const mesaActiva = mesas.find((m) => m.id === elementoSel?.id);
+  const handleMouseUp = () => {
+    if (draggingId) {
+      onChange(zones, mapData);
+      setDraggingId(null);
+      setDragType(null);
+    }
+  };
+
+  const totalEventCapacity = zones.reduce((acc, z) => acc + Number(z.total_capacity || 0), 0);
+  const soldCount = mapData.seats.filter((s) => s.status === 'SOLD').length;
+  const reservedCount = mapData.seats.filter((s) => s.status === 'RESERVED').length;
+  const blockedCount = mapData.seats.filter((s) => s.status === 'BLOCKED').length;
 
   return (
-    <div className="space-y-4">
-      {/* BARRA SUPERIOR DE ACCIONES */}
-      <div className="glass-panel p-4 rounded-3xl border border-white/10 flex flex-wrap justify-between items-center gap-3">
+    <div className="bg-slate-900 text-white rounded-2xl border border-slate-700 overflow-hidden shadow-xl">
+      {/* CABECERA DEL ESTUDIO */}
+      <div className="bg-slate-800 px-5 py-3.5 border-b border-slate-700 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <Layers className="w-5 h-5 text-emerald-400" />
+          <div>
+            <h3 className="font-bold text-sm">Estudio de Mapas, Localidades y Tarifas</h3>
+            <p className="text-xs text-slate-400">
+              Aforo Total: <strong className="text-white">{totalEventCapacity}</strong> · Vendidos:{' '}
+              <strong className="text-rose-400">{soldCount}</strong> · Reservados:{' '}
+              <strong className="text-amber-400">{reservedCount}</strong> · Bloqueados:{' '}
+              <strong className="text-slate-300">{blockedCount}</strong>
+            </p>
+          </div>
+        </div>
+
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={handleNuevoMapaEnBlanco}
-            className="px-3.5 py-2 rounded-2xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-            title="Limpia todo e inicia con solo la cuadrícula"
-          >
-            <FilePlus className="w-4 h-4 text-rose-400" />
-            <span>Nuevo en Blanco</span>
-          </button>
+          <label className="cursor-pointer bg-slate-700 hover:bg-slate-600 px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition">
+            <Upload className="w-3.5 h-3.5" /> Subir Plano Imagen
+            <input type="file" accept="image/*" onChange={handleBackgroundUpload} className="hidden" />
+          </label>
 
           <button
-            onClick={() => setModalBibliotecaAbierto(true)}
-            className="px-3.5 py-2 rounded-2xl bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+            type="button"
+            onClick={() => setShowLibraryModal(true)}
+            className="bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition"
           >
-            <FolderOpen className="w-4 h-4 text-indigo-400" />
-            <span>Biblioteca de Recintos</span>
-          </button>
-
-          <button
-            onClick={handleGuardarEnBiblioteca}
-            className="px-3.5 py-2 rounded-2xl bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-          >
-            <Bookmark className="w-4 h-4 text-amber-400" />
-            <span>Guardar en Biblioteca</span>
+            <FolderOpen className="w-3.5 h-3.5" /> Biblioteca de Mapas ({templates.length})
           </button>
         </div>
-
-        {/* Switcher Modo Edición vs Previsualizador */}
-        <div className="flex items-center bg-slate-900 border border-white/10 rounded-2xl p-1">
-          <button
-            onClick={() => {
-              setModoVista('editor');
-              setPreviewSeleccionados([]);
-            }}
-            className={`px-4 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-              modoVista === 'editor'
-                ? 'bg-indigo-600 text-white shadow-md'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Settings2 className="w-3.5 h-3.5" />
-            <span>Modo Edición</span>
-          </button>
-          <button
-            onClick={() => setModoVista('preview')}
-            className={`px-4 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-              modoVista === 'preview'
-                ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 font-black shadow-md'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Eye className="w-3.5 h-3.5" />
-            <span>👁️ Previsualizador Taquilla</span>
-          </button>
-        </div>
-
-        <button
-          onClick={handleGuardarDefinitivo}
-          disabled={guardando}
-          className="px-6 py-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs shadow-lg shadow-emerald-500/20 transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
-        >
-          {guardadoExito ? (
-            <>
-              <CheckCircle2 className="w-4 h-4" />
-              <span>¡Guardado Exitoso!</span>
-            </>
-          ) : (
-            <>
-              <Save className="w-4 h-4" />
-              <span>Guardar y Publicar</span>
-            </>
-          )}
-        </button>
       </div>
 
-      {mensajeNotif && (
-        <div className="p-3.5 rounded-2xl bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-2 animate-fadeIn">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-          <span>{mensajeNotif}</span>
-        </div>
-      )}
-
-      {/* Grid Principal */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* PANEL IZQUIERDO */}
-        <div className="lg:col-span-4 space-y-4">
-          <div className="glass-panel rounded-3xl p-5 border border-white/10 space-y-4">
-            <div className="flex flex-wrap gap-1 pb-3 border-b border-white/10">
+      <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[700px]">
+        {/* COLUMNA IZQUIERDA: LOCALIDADES + CALCULADORA FISCAL + HERRAMIENTAS */}
+        <div className="lg:col-span-4 bg-slate-900 border-r border-slate-700 p-4 space-y-5 overflow-y-auto max-h-[780px]">
+          <div>
+            <div className="flex items-center justify-between mb-2.5">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                <Calculator className="w-3.5 h-3.5 text-emerald-400" /> 1. Localidades y Desglose PVP
+              </span>
               <button
-                onClick={() => setTabSidebar('herramientas')}
-                className={`flex-1 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer ${
-                  tabSidebar === 'herramientas' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-                }`}
+                type="button"
+                onClick={handleAddZone}
+                className="bg-emerald-600 hover:bg-emerald-500 text-xs px-2.5 py-1 rounded-md font-semibold flex items-center gap-1"
               >
-                <Grid className="w-3.5 h-3.5" />
-                <span>Creación</span>
-              </button>
-              <button
-                onClick={() => setTabSidebar('fondo')}
-                className={`flex-1 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer ${
-                  tabSidebar === 'fondo' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <ImageIcon className="w-3.5 h-3.5" />
-                <span>Plano Fondo</span>
-              </button>
-              <button
-                onClick={() => setTabSidebar('tarifas')}
-                className={`flex-1 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer ${
-                  tabSidebar === 'tarifas' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Tag className="w-3.5 h-3.5" />
-                <span>Tarifario</span>
+                <Plus className="w-3.5 h-3.5" /> Añadir
               </button>
             </div>
 
-            {/* TAB 1: CREACIÓN DE FIGURAS */}
-            {tabSidebar === 'herramientas' && (
-              <div className="space-y-4 animate-fadeIn">
-                <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">
-                  Selecciona la herramienta a crear:
-                </span>
-                <div className="grid grid-cols-4 gap-2">
-                  <button
-                    onClick={() => setHerramienta('palco')}
-                    className={`p-2.5 rounded-2xl border text-center transition flex flex-col items-center gap-1 cursor-pointer ${
-                      herramienta === 'palco'
-                        ? 'bg-amber-500/20 border-amber-400 text-white'
-                        : 'bg-slate-900 border-white/10 text-slate-300 hover:border-amber-400/50'
-                    }`}
-                  >
-                    <Crown className="w-4 h-4 text-amber-400" />
-                    <span className="text-[11px] font-bold">Palco</span>
-                  </button>
-                  <button
-                    onClick={() => setHerramienta('mesa')}
-                    className={`p-2.5 rounded-2xl border text-center transition flex flex-col items-center gap-1 cursor-pointer ${
-                      herramienta === 'mesa'
-                        ? 'bg-indigo-500/20 border-indigo-400 text-white'
-                        : 'bg-slate-900 border-white/10 text-slate-300 hover:border-indigo-400/50'
-                    }`}
-                  >
-                    <Coffee className="w-4 h-4 text-indigo-400" />
-                    <span className="text-[11px] font-bold">Mesa</span>
-                  </button>
-                  <button
-                    onClick={() => setHerramienta('silla')}
-                    className={`p-2.5 rounded-2xl border text-center transition flex flex-col items-center gap-1 cursor-pointer ${
-                      herramienta === 'silla'
-                        ? 'bg-sky-500/20 border-sky-400 text-white'
-                        : 'bg-slate-900 border-white/10 text-slate-300 hover:border-sky-400/50'
-                    }`}
-                  >
-                    <Armchair className="w-4 h-4 text-sky-400" />
-                    <span className="text-[11px] font-bold">Silla</span>
-                  </button>
-                  <button
-                    onClick={() => setHerramienta('zona')}
-                    className={`p-2.5 rounded-2xl border text-center transition flex flex-col items-center gap-1 cursor-pointer ${
-                      herramienta === 'zona'
-                        ? 'bg-emerald-500/20 border-emerald-400 text-white'
-                        : 'bg-slate-900 border-white/10 text-slate-300 hover:border-emerald-400/50'
-                    }`}
-                  >
-                    <Layers className="w-4 h-4 text-emerald-400" />
-                    <span className="text-[11px] font-bold">Zona</span>
-                  </button>
-                </div>
+            <div className="space-y-3">
+              {zones.map((z) => {
+                const isSelected = z.id === activeZoneId;
+                const feeAmount = Number(
+                  (Number(z.base_price) * (Number(z.service_fee_percent) / 100) + Number(z.service_fee_fixed)).toFixed(2)
+                );
+                const taxAmount = Number(
+                  ((Number(z.base_price) + feeAmount) * (Number(z.tax_percent) / 100)).toFixed(2)
+                );
 
-                {herramienta === 'mesa' && (
-                  <div className="p-3.5 rounded-2xl bg-indigo-950/30 border border-indigo-500/20 space-y-3 text-xs animate-fadeIn">
-                    <span className="font-bold text-indigo-300 block">Ajustes de la Mesa:</span>
-                    <div>
-                      <label className="text-[10px] text-slate-400 block mb-1">Geometría de la Mesa:</label>
+                return (
+                  <div
+                    key={z.id}
+                    onClick={() => setActiveZoneId(z.id)}
+                    className={`p-3 rounded-xl border transition cursor-pointer ${
+                      isSelected ? 'bg-slate-800 border-emerald-500' : 'bg-slate-950/60 border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 mb-2">
+                      <input
+                        type="color"
+                        value={z.color}
+                        onChange={(e) => updateZoneField(z.id, 'color', e.target.value)}
+                        className="w-6 h-6 rounded cursor-pointer bg-transparent border-0"
+                      />
+                      <input
+                        type="text"
+                        value={z.name}
+                        onChange={(e) => updateZoneField(z.id, 'name', e.target.value)}
+                        className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-bold flex-1"
+                      />
                       <select
-                        value={formaMesaNueva}
-                        onChange={(e) => setFormaMesaNueva(e.target.value as FormaMesaExtendida)}
-                        className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-white font-bold"
+                        value={z.zone_type}
+                        onChange={(e) => updateZoneField(z.id, 'zone_type', e.target.value as ZoneType)}
+                        className="bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-[11px]"
                       >
-                        <option value="REDONDA">⚪ Redonda</option>
-                        <option value="CUADRADA">⬛ Cuadrada</option>
-                        <option value="HEXAGONAL">⬡ Hexagonal</option>
-                        <option value="OCTOGONAL">⬢ Octogonal</option>
-                        <option value="RECTANGULAR">▭ Rectangular / Banquete</option>
+                        <option value="SEATED">Sillas</option>
+                        <option value="TABLE">Mesa/Palco</option>
+                        <option value="GENERAL_ADMISSION">General</option>
                       </select>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteZone(z.id);
+                        }}
+                        className="text-slate-500 hover:text-rose-400 p-1"
+                        title="Eliminar localidad"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2">
+                    {/* Desglose Económico: Base + Comisión % + Comisión Fija + IVA */}
+                    <div className="grid grid-cols-4 gap-1.5 text-[11px] mb-2">
                       <div>
-                        <label className="text-[10px] text-slate-400 block mb-1">Cantidad de Sillas:</label>
+                        <label className="text-slate-400 block">Neto ({symbol})</label>
                         <input
                           type="number"
-                          min="2"
-                          max="20"
-                          value={sillasMesaNueva}
-                          onChange={(e) => setSillasMesaNueva(parseInt(e.target.value) || 2)}
-                          className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-white font-mono"
+                          step="0.01"
+                          value={z.base_price}
+                          onChange={(e) => updateZoneField(z.id, 'base_price', Number(e.target.value))}
+                          className="w-full bg-slate-950 border border-slate-700 rounded px-1.5 py-1"
                         />
                       </div>
                       <div>
-                        <label className="text-[10px] text-slate-400 block mb-1">Ubicación de Sillas:</label>
-                        <select
-                          value={disposicionSillasNueva}
-                          onChange={(e) => setDisposicionSillasNueva(e.target.value as DisposicionSillasMesa)}
-                          className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-white font-bold text-[11px]"
-                        >
-                          <option value="ALREDEDOR">Alrededor (360°)</option>
-                          <option value="FRONTAL">Al Frente / Abajo</option>
-                          <option value="LATERALES">Banquete (Lados)</option>
-                          <option value="HERRADURA">Herradura (En U)</option>
-                        </select>
+                        <label className="text-slate-400 block">Com. %</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={z.service_fee_percent}
+                          onChange={(e) => updateZoneField(z.id, 'service_fee_percent', Number(e.target.value))}
+                          className="w-full bg-slate-950 border border-slate-700 rounded px-1.5 py-1"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-slate-400 block">Com. Fija</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={z.service_fee_fixed}
+                          onChange={(e) => updateZoneField(z.id, 'service_fee_fixed', Number(e.target.value))}
+                          className="w-full bg-slate-950 border border-slate-700 rounded px-1.5 py-1"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-slate-400 block">IVA %</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={z.tax_percent}
+                          onChange={(e) => updateZoneField(z.id, 'tax_percent', Number(e.target.value))}
+                          className="w-full bg-slate-950 border border-slate-700 rounded px-1.5 py-1"
+                        />
                       </div>
                     </div>
-                  </div>
-                )}
 
-                {herramienta === 'silla' && (
-                  <div className="p-3.5 rounded-2xl bg-sky-950/30 border border-sky-500/20 space-y-2 text-xs animate-fadeIn">
-                    <span className="font-bold text-sky-300 block">Sillas Individuales Numeradas:</span>
-                    <div>
-                      <label className="text-[10px] text-slate-400 block mb-1">Precio por Silla ({evento.moneda}):</label>
-                      <input
-                        type="number"
-                        value={sillasSueltasPrecio}
-                        onChange={(e) => setSillasSueltasPrecio(parseFloat(e.target.value) || 0)}
-                        className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-white font-mono"
-                      />
+                    {/* Resumen Contable y Precio Final al Cliente */}
+                    <div className="bg-slate-950 px-2.5 py-2 rounded-lg text-[11px] space-y-1 border border-slate-800">
+                      <div className="flex justify-between text-slate-400">
+                        <span>Gestión: {symbol}{feeAmount} · IVA: {symbol}{taxAmount}</span>
+                        <span>Aforo: <strong className="text-white">{z.total_capacity}</strong></span>
+                      </div>
+                      <div className="flex items-center justify-between pt-1 border-t border-slate-800 text-xs">
+                        <span className="text-slate-300 font-medium">PVP Final Todo Incluido:</span>
+                        <span className="font-extrabold text-emerald-400">
+                          {symbol} {z.final_public_price.toLocaleString()}
+                        </span>
+                      </div>
                     </div>
+
+                    {z.zone_type === 'GENERAL_ADMISSION' && (
+                      <div className="mt-2 flex items-center justify-between text-xs">
+                        <span className="text-slate-400">Cupo Total Zona General:</span>
+                        <input
+                          type="number"
+                          value={z.total_capacity}
+                          onChange={(e) => updateZoneField(z.id, 'total_capacity', Number(e.target.value))}
+                          className="w-24 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-right font-bold"
+                        />
+                      </div>
+                    )}
+
+                    {z.zone_type === 'TABLE' && (
+                      <label className="mt-2 flex items-center gap-2 text-xs text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={z.sell_whole_table}
+                          onChange={(e) => updateZoneField(z.id, 'sell_whole_table', e.target.checked)}
+                        />
+                        Vender mesa/palco completo (todos los puestos juntos)
+                      </label>
+                    )}
                   </div>
-                )}
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 2. FORMAS PREDISEÑADAS */}
+          <div className="border-t border-slate-800 pt-4 space-y-3">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-400 block">
+              2. Insertar Formas en el Plano (Clic en el mapa)
+            </span>
+
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setSelectedTool('STAGE')}
+                className={`p-2 rounded-lg border flex items-center gap-2 ${
+                  selectedTool === 'STAGE' ? 'bg-emerald-600 border-emerald-400' : 'bg-slate-800 border-slate-700'
+                }`}
+              >
+                <Square className="w-4 h-4" /> Escenario
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedTool('ROW_BLOCK')}
+                className={`p-2 rounded-lg border flex items-center gap-2 ${
+                  selectedTool === 'ROW_BLOCK' ? 'bg-emerald-600 border-emerald-400' : 'bg-slate-800 border-slate-700'
+                }`}
+              >
+                <Grid className="w-4 h-4" /> Bloque Sillas
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedTool('TABLE')}
+                className={`p-2 rounded-lg border flex items-center gap-2 ${
+                  selectedTool === 'TABLE' ? 'bg-emerald-600 border-emerald-400' : 'bg-slate-800 border-slate-700'
+                }`}
+              >
+                <CircleDot className="w-4 h-4" /> Mesa / Palco
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedTool('GA_ZONE')}
+                className={`p-2 rounded-lg border flex items-center gap-2 ${
+                  selectedTool === 'GA_ZONE' ? 'bg-emerald-600 border-emerald-400' : 'bg-slate-800 border-slate-700'
+                }`}
+              >
+                <Users className="w-4 h-4" /> Zona General
+              </button>
+            </div>
+
+            {selectedTool === 'ROW_BLOCK' && (
+              <div className="bg-slate-800 p-3 rounded-xl space-y-2 text-xs">
+                <p className="font-semibold text-emerald-400">Parámetros del Bloque de Sillas:</p>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-slate-400">Filas</label>
+                    <input type="number" value={genRows} onChange={(e) => setGenRows(Number(e.target.value))} className="w-full bg-slate-950 rounded px-2 py-1" />
+                  </div>
+                  <div>
+                    <label className="text-slate-400">Sillas/Fila</label>
+                    <input type="number" value={genCols} onChange={(e) => setGenCols(Number(e.target.value))} className="w-full bg-slate-950 rounded px-2 py-1" />
+                  </div>
+                  <div>
+                    <label className="text-slate-400">Fila Inicial</label>
+                    <input type="text" maxLength={2} value={genStartRow} onChange={(e) => setGenStartRow(e.target.value)} className="w-full bg-slate-950 rounded px-2 py-1" />
+                  </div>
+                </div>
+                <div>
+                  <label className="text-slate-400">Curvatura Teatro ({genCurve})</label>
+                  <input type="range" min="0" max="10" value={genCurve} onChange={(e) => setGenCurve(Number(e.target.value))} className="w-full" />
+                </div>
               </div>
             )}
 
-            {/* TAB 2: FONDO */}
-            {tabSidebar === 'fondo' && (
-              <div className="space-y-4 animate-fadeIn">
-                <label className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer">
-                  <Upload className="w-4 h-4" />
-                  <span>Subir Imagen desde mi Equipo</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      const reader = new FileReader();
-                      reader.onload = (ev) => {
-                        if (typeof ev.target?.result === 'string') {
-                          setImagenFondo(ev.target.result);
-                          notificar('Imagen de plano cargada.');
-                        }
-                      };
-                      reader.readAsDataURL(file);
-                    }}
-                    className="hidden"
-                  />
-                </label>
-
-                <input
-                  type="url"
-                  placeholder="O ingresa enlace URL..."
-                  value={imagenFondo}
-                  onChange={(e) => setImagenFondo(e.target.value)}
-                  className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-xs text-white"
-                />
-
-                <div className="space-y-3 pt-2 border-t border-white/5">
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <div>
-                      <label className="text-[10px] text-slate-400 block mb-1">Ancho (px):</label>
-                      <input
-                        type="number"
-                        value={bgSize.w}
-                        onChange={(e) => setBgSize({ ...bgSize, w: parseInt(e.target.value) || 100 })}
-                        className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-white font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10px] text-slate-400 block mb-1">Alto (px):</label>
-                      <input
-                        type="number"
-                        value={bgSize.h}
-                        onChange={(e) => setBgSize({ ...bgSize, h: parseInt(e.target.value) || 100 })}
-                        className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-white font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10px] text-slate-400 block mb-1">Posición X:</label>
-                      <input
-                        type="number"
-                        value={bgPos.x}
-                        onChange={(e) => setBgPos({ ...bgPos, x: parseInt(e.target.value) || 0 })}
-                        className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-white font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10px] text-slate-400 block mb-1">Posición Y:</label>
-                      <input
-                        type="number"
-                        value={bgPos.y}
-                        onChange={(e) => setBgPos({ ...bgPos, y: parseInt(e.target.value) || 0 })}
-                        className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-white font-mono"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => {
-                        setBgPos({ x: 0, y: 0 });
-                        setBgSize({ w: 1600, h: 1000 });
-                      }}
-                      className="flex-1 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-bold transition cursor-pointer"
-                    >
-                      Ajustar a 1600×1000
-                    </button>
-                    <button
-                      onClick={() => setImagenFondo('')}
-                      className="px-3 py-1.5 rounded-xl bg-rose-500/10 text-rose-300 text-xs font-bold hover:bg-rose-500/20 transition cursor-pointer"
-                    >
-                      Quitar
-                    </button>
-                  </div>
-
+            {selectedTool === 'TABLE' && (
+              <div className="bg-slate-800 p-3 rounded-xl space-y-2 text-xs">
+                <p className="font-semibold text-emerald-400">Parámetros de Mesa / Palco:</p>
+                <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <div className="flex justify-between text-xs text-slate-400 mb-1">
-                      <span>Opacidad:</span>
-                      <span className="font-mono text-white">{Math.round(imagenFondoOpacidad * 100)}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="0.1"
-                      max="1"
-                      step="0.05"
-                      value={imagenFondoOpacidad}
-                      onChange={(e) => setImagenFondoOpacidad(parseFloat(e.target.value))}
-                      className="w-full accent-indigo-500 cursor-pointer"
-                    />
+                    <label className="text-slate-400">Etiqueta Mesa</label>
+                    <input type="text" value={tableLabel} onChange={(e) => setTableLabel(e.target.value)} className="w-full bg-slate-950 rounded px-2 py-1" />
+                  </div>
+                  <div>
+                    <label className="text-slate-400">Puestos</label>
+                    <input type="number" value={tableSeatsCount} onChange={(e) => setTableSeatsCount(Number(e.target.value))} className="w-full bg-slate-950 rounded px-2 py-1" />
                   </div>
                 </div>
               </div>
             )}
 
-            {/* TAB 3: TARIFARIO */}
-            {tabSidebar === 'tarifas' && (
-              <div className="space-y-4 animate-fadeIn">
-                {elementoSel && palcoActivo ? (
-                  <div className="space-y-3 text-xs">
-                    <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 font-bold flex justify-between items-center">
-                      <span>{palcoActivo.nombre} #{palcoActivo.numero}</span>
-                      <span>{palcoActivo.capacidad} Plazas</span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="text-[10px] text-slate-400 block mb-1">Preventa ({evento.moneda}):</label>
-                        <input
-                          type="number"
-                          value={palcoActivo.tarifas?.preventa || ''}
-                          onChange={(e) => {
-                            const val = parseFloat(e.target.value) || 0;
-                            setPalcos(
-                              palcos.map((p) =>
-                                p.id === palcoActivo.id
-                                  ? { ...p, tarifas: { ...p.tarifas!, preventa: val } }
-                                  : p
-                              )
-                            );
-                          }}
-                          className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-white font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[10px] text-slate-400 block mb-1">Lanzamiento ({evento.moneda}):</label>
-                        <input
-                          type="number"
-                          value={palcoActivo.tarifas?.lanzamiento || ''}
-                          onChange={(e) => {
-                            const val = parseFloat(e.target.value) || 0;
-                            setPalcos(
-                              palcos.map((p) =>
-                                p.id === palcoActivo.id
-                                  ? { ...p, tarifas: { ...p.tarifas!, lanzamiento: val } }
-                                  : p
-                              )
-                            );
-                          }}
-                          className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-white font-mono"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-2">
-                      <div>
-                        <label className="text-[10px] text-slate-400 block mb-1">Etapa 1:</label>
-                        <input
-                          type="number"
-                          value={palcoActivo.tarifas?.etapa1 || ''}
-                          onChange={(e) => {
-                            const val = parseFloat(e.target.value) || 0;
-                            setPalcos(
-                              palcos.map((p) =>
-                                p.id === palcoActivo.id
-                                  ? { ...p, tarifas: { ...p.tarifas!, etapa1: val } }
-                                  : p
-                              )
-                            );
-                          }}
-                          className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-white font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[10px] text-slate-400 block mb-1">Etapa 2:</label>
-                        <input
-                          type="number"
-                          value={palcoActivo.tarifas?.etapa2 || ''}
-                          onChange={(e) => {
-                            const val = parseFloat(e.target.value) || 0;
-                            setPalcos(
-                              palcos.map((p) =>
-                                p.id === palcoActivo.id
-                                  ? { ...p, tarifas: { ...p.tarifas!, etapa2: val } }
-                                  : p
-                              )
-                            );
-                          }}
-                          className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-white font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[10px] text-slate-400 block mb-1">Full Precio:</label>
-                        <input
-                          type="number"
-                          value={palcoActivo.precioPalcoBase}
-                          onChange={(e) => {
-                            const val = parseFloat(e.target.value) || 0;
-                            setPalcos(
-                              palcos.map((p) =>
-                                p.id === palcoActivo.id
-                                  ? { ...p, precioPalcoBase: val, tarifas: { ...p.tarifas!, etapa3Full: val } }
-                                  : p
-                              )
-                            );
-                          }}
-                          className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-emerald-400 font-bold font-mono"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-400 text-center py-6">
-                    Selecciona un palco para editar sus tarifas.
-                  </p>
-                )}
+            {mapData.backgroundImage && (
+              <div className="text-xs">
+                <label className="text-slate-400">Opacidad Plano Recinto ({Math.round(mapData.backgroundOpacity * 100)}%)</label>
+                <input
+                  type="range"
+                  min="0.1"
+                  max="1"
+                  step="0.05"
+                  value={mapData.backgroundOpacity}
+                  onChange={(e) => syncUp(zones, { ...mapData, backgroundOpacity: Number(e.target.value) })}
+                  className="w-full"
+                />
               </div>
             )}
           </div>
-
-          {/* INSPECTOR DE LOCALIDAD */}
-          {elementoSel && palcoActivo && (
-            <div className="glass-panel rounded-3xl p-4 border border-indigo-500/30 space-y-3 bg-slate-950/80 animate-fadeIn">
-              <div className="flex justify-between items-center border-b border-white/10 pb-2">
-                <span className="text-xs font-bold text-indigo-300 uppercase flex items-center gap-1.5">
-                  <Settings2 className="w-4 h-4" /> Inspector: Palco #{palcoActivo.numero}
-                </span>
-                <button
-                  onClick={() => {
-                    setPalcos(palcos.filter((p) => p.id !== elementoSel.id));
-                    setElementoSel(null);
-                  }}
-                  className="text-rose-400 hover:bg-rose-500/10 p-1 rounded-lg cursor-pointer"
-                  title="Eliminar"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="space-y-3 text-xs">
-                <div>
-                  <label className="text-[10px] text-slate-400 block mb-1">Nombre Interno (Boleta y Control):</label>
-                  <input
-                    type="text"
-                    value={palcoActivo.nombre}
-                    onChange={(e) =>
-                      setPalcos(palcos.map((p) => (p.id === palcoActivo.id ? { ...p, nombre: e.target.value } : p)))
-                    }
-                    className="w-full bg-slate-900 border border-white/10 rounded-xl p-2 text-white font-bold"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-[10px] text-amber-400 font-bold block mb-1">Número (Sale en el Mapa):</label>
-                  <input
-                    type="text"
-                    value={palcoActivo.numero || ''}
-                    onChange={(e) =>
-                      setPalcos(palcos.map((p) => (p.id === palcoActivo.id ? { ...p, numero: e.target.value } : p)))
-                    }
-                    className="w-full bg-slate-900 border border-amber-500/40 rounded-xl p-2 text-amber-300 font-bold font-mono text-base text-center"
-                  />
-                </div>
-              </div>
-            </div>
-          )}
         </div>
 
-        {/* PANEL DERECHO: CANVAS VECTORIAL */}
-        <div className="lg:col-span-8">
-          <div className="glass-panel p-3 rounded-3xl border border-white/10 bg-slate-950 flex flex-col items-center overflow-hidden">
-            <div className="w-full flex justify-between items-center px-2 pb-2 border-b border-white/5 text-xs text-slate-400">
-              <div className="flex items-center gap-2">
-                <span className={`w-2.5 h-2.5 rounded-full ${modoVista === 'preview' ? 'bg-emerald-400 animate-pulse' : 'bg-indigo-400'}`}></span>
-                <span className="text-white font-bold">
-                  {modoVista === 'preview' ? 'Previsualizador Taquilla Fan (Solo Números)' : 'Lienzo de Diseño Arquitectónico'}
-                </span>
-              </div>
+        {/* LIENZO INTERACTIVO */}
+        <div className="lg:col-span-8 bg-slate-950 relative flex flex-col">
+          <div className="px-4 py-2 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-emerald-500 inline-block" /> Disponible</span>
+              <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-amber-500 inline-block" /> Reservado</span>
+              <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-rose-600 inline-block" /> Vendido</span>
+              <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-slate-500 inline-block" /> Bloqueado (Doble clic)</span>
+            </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setHerramienta('seleccionar')}
-                  className={`p-1.5 rounded-lg cursor-pointer ${herramienta === 'seleccionar' ? 'bg-indigo-600 text-white' : 'hover:bg-white/5'}`}
-                  title="Cursor Selección"
-                >
-                  <MousePointer className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={() => setHerramienta('pan')}
-                  className={`p-1.5 rounded-lg cursor-pointer ${herramienta === 'pan' ? 'bg-indigo-600 text-white' : 'hover:bg-white/5'}`}
-                  title="Mano para Desplazar"
-                >
-                  <Hand className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={() => setZoom((z) => Math.max(0.3, Number((z - 0.15).toFixed(2))))}
-                  className="p-1.5 hover:bg-white/5 rounded-lg cursor-pointer"
-                >
-                  <ZoomOut className="w-3.5 h-3.5" />
-                </button>
-                <span className="font-mono text-[11px] text-white">{Math.round(zoom * 100)}%</span>
-                <button
-                  onClick={() => setZoom((z) => Math.min(3.0, Number((z + 0.15).toFixed(2))))}
-                  className="p-1.5 hover:bg-white/5 rounded-lg cursor-pointer"
-                >
-                  <ZoomIn className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={() => {
-                    setZoom(1);
-                    setPan({ x: 0, y: 0 });
+            <div className="flex items-center gap-1.5">
+              <button type="button" onClick={() => setZoom((z) => Math.max(0.4, z - 0.1))} className="p-1.5 bg-slate-800 rounded hover:bg-slate-700"><ZoomOut className="w-3.5 h-3.5" /></button>
+              <span className="w-12 text-center font-mono">{Math.round(zoom * 100)}%</span>
+              <button type="button" onClick={() => setZoom((z) => Math.min(1.8, z + 0.1))} className="p-1.5 bg-slate-800 rounded hover:bg-slate-700"><ZoomIn className="w-3.5 h-3.5" /></button>
+              <button type="button" onClick={() => setZoom(0.85)} className="p-1.5 bg-slate-800 rounded hover:bg-slate-700"><RotateCcw className="w-3.5 h-3.5" /></button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-auto p-4 flex items-center justify-center">
+            <svg
+              ref={svgRef}
+              width={mapData.canvasWidth * zoom}
+              height={mapData.canvasHeight * zoom}
+              viewBox={`0 0 ${mapData.canvasWidth} ${mapData.canvasHeight}`}
+              onClick={handleCanvasClick}
+              onMouseMove={handleMouseMove}
+              onMouseUp={handleMouseUp}
+              className="bg-slate-900 border border-slate-800 rounded-xl shadow-inner cursor-crosshair select-none"
+            >
+              {mapData.backgroundImage && (
+                <image
+                  href={mapData.backgroundImage}
+                  x={0}
+                  y={0}
+                  width={mapData.canvasWidth}
+                  height={mapData.canvasHeight}
+                  opacity={mapData.backgroundOpacity}
+                  preserveAspectRatio="xMidYMid meet"
+                />
+              )}
+
+              {mapData.shapes.map((sh) => (
+                <g
+                  key={sh.id}
+                  onMouseDown={(e) => {
+                    e.stopPropagation();
+                    setDraggingId(sh.id);
+                    setDragType('SHAPE');
                   }}
-                  className="p-1.5 hover:bg-white/5 rounded-lg cursor-pointer"
-                  title="Restablecer"
+                  className="cursor-move"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
+                  {sh.type === 'CIRCLE' ? (
+                    <circle
+                      cx={sh.x + sh.width / 2}
+                      cy={sh.y + sh.height / 2}
+                      r={sh.width / 2}
+                      fill={sh.color}
+                      stroke="#94A3B8"
+                      strokeWidth={2}
+                    />
+                  ) : (
+                    <rect
+                      x={sh.x}
+                      y={sh.y}
+                      width={sh.width}
+                      height={sh.height}
+                      rx={10}
+                      fill={sh.color}
+                      fillOpacity={sh.type === 'GENERAL_ZONE' ? 0.35 : 0.9}
+                      stroke={sh.color}
+                      strokeWidth={2}
+                    />
+                  )}
+                  <text
+                    x={sh.x + sh.width / 2}
+                    y={sh.y + sh.height / 2}
+                    textAnchor="middle"
+                    dominantBaseline="middle"
+                    fill="#FFFFFF"
+                    fontSize={12}
+                    fontWeight="bold"
+                  >
+                    {sh.label}
+                  </text>
+                </g>
+              ))}
 
-            <canvas
-              ref={canvasRef}
-              width={1600}
-              height={1000}
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onWheel={handleWheel}
-              style={{ touchAction: 'none' }}
-              className={`rounded-2xl max-w-full h-auto select-none mt-2 ${
-                herramienta === 'pan' ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
-              }`}
-            />
+              {mapData.seats.map((seat) => {
+                const zone = zones.find((z) => z.id === seat.zone_id);
+                let fill = zone?.color || '#10B981';
+                if (seat.status === 'SOLD') fill = '#E11D48';
+                if (seat.status === 'RESERVED') fill = '#F59E0B';
+                if (seat.status === 'BLOCKED') fill = '#64748B';
 
-            <div className="w-full flex justify-between items-center text-[10px] text-slate-500 pt-2 px-2">
-              <span>Resolución: 1600×1000 px | Arrastra las esquinas de cualquier elemento para redimensionar</span>
-              <span className="font-mono text-slate-400">Total Palcos/Mesas: {palcos.length + mesas.length}</span>
-            </div>
+                return (
+                  <g
+                    key={seat.id}
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      setDraggingId(seat.id);
+                      setDragType('SEAT');
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      toggleSeatAdminBlock(seat.id);
+                    }}
+                    className="cursor-pointer"
+                  >
+                    <circle cx={seat.pos_x} cy={seat.pos_y} r={10} fill={fill} stroke="#0F172A" strokeWidth={1.5} />
+                    <text
+                      x={seat.pos_x}
+                      y={seat.pos_y + 3}
+                      textAnchor="middle"
+                      fill="#FFFFFF"
+                      fontSize={8}
+                      fontWeight="bold"
+                    >
+                      {seat.seat_label}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
           </div>
         </div>
       </div>
 
-      {/* MODAL: BIBLIOTECA MAESTRA DE RECINTOS */}
-      {modalBibliotecaAbierto && (
-        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-white/10 rounded-3xl p-6 max-w-4xl w-full space-y-4 shadow-2xl animate-fadeIn max-h-[90vh] overflow-y-auto">
-            <div className="flex justify-between items-center border-b border-white/10 pb-3">
-              <div className="flex items-center gap-2">
-                <FolderOpen className="w-5 h-5 text-indigo-400" />
-                <div>
-                  <h3 className="text-base font-bold text-white">Biblioteca Maestra de Recintos y Mapas</h3>
-                  <span className="text-xs text-slate-400">
-                    Carga un mapa existente o sustituye solo la imagen de fondo manteniendo todos los palcos en su lugar.
-                  </span>
-                </div>
+      {/* MODAL BIBLIOTECA DE MAPAS */}
+      {showLibraryModal && (
+        <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-6 space-y-5">
+            <h4 className="text-lg font-bold">Biblioteca de Mapas de Recintos</h4>
+
+            <div className="bg-slate-800 p-4 rounded-xl space-y-3">
+              <p className="text-xs font-semibold text-emerald-400 uppercase">Guardar plano actual en biblioteca</p>
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  placeholder="Nombre Recinto"
+                  value={templateName}
+                  onChange={(e) => setTemplateName(e.target.value)}
+                  className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs"
+                />
+                <input
+                  type="text"
+                  placeholder="Ciudad"
+                  value={templateCity}
+                  onChange={(e) => setTemplateCity(e.target.value)}
+                  className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs"
+                />
+                <input
+                  type="text"
+                  placeholder="País"
+                  value={templateCountry}
+                  onChange={(e) => setTemplateCountry(e.target.value)}
+                  className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs"
+                />
               </div>
               <button
-                onClick={() => setModalBibliotecaAbierto(false)}
-                className="text-slate-400 hover:text-white p-1 rounded-xl cursor-pointer"
+                type="button"
+                onClick={async () => {
+                  if (!templateName.trim()) return;
+                  await onSaveToLibrary(
+                    { name: templateName, city: templateCity, country: templateCountry },
+                    mapData,
+                    totalEventCapacity
+                  );
+                  setShowLibraryModal(false);
+                }}
+                className="w-full bg-emerald-600 hover:bg-emerald-500 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2"
               >
-                <X className="w-5 h-5" />
+                <Save className="w-4 h-4" /> Guardar Plantilla Reutilizable
               </button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {plantillas.map((p) => (
+            <div className="space-y-2 max-h-60 overflow-y-auto">
+              <p className="text-xs font-semibold text-slate-400 uppercase">
+                Clonar plantilla existente (Copia independiente para este evento)
+              </p>
+              {templates.length === 0 && (
+                <p className="text-xs text-slate-500 py-3 text-center">Aún no hay plantillas guardadas.</p>
+              )}
+              {templates.map((tpl) => (
                 <div
-                  key={p.id}
-                  className="p-4 rounded-2xl bg-slate-950/80 border border-white/10 space-y-3 flex flex-col justify-between"
+                  key={tpl.id}
+                  className="flex items-center justify-between bg-slate-800/70 p-3 rounded-xl border border-slate-700"
                 >
-                  <div className="space-y-2">
-                    <div className="flex justify-between items-start">
-                      <div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-400 block">
-                          {p.recinto} — {p.ciudad}
-                        </span>
-                        <h4 className="text-sm font-bold text-white">{p.nombre}</h4>
-                      </div>
-                      <span className="text-[10px] text-slate-500 font-mono">{p.fechaCreacion}</span>
-                    </div>
-
-                    <p className="text-xs text-slate-300 italic p-2.5 rounded-xl bg-slate-900/60 border border-white/5">
-                      "{p.comentarios}"
+                  <div>
+                    <p className="text-sm font-bold">{tpl.name}</p>
+                    <p className="text-xs text-slate-400">
+                      {tpl.city}, {tpl.country} · {tpl.total_capacity} localidades
                     </p>
-
-                    <div className="grid grid-cols-4 gap-1 text-center text-xs">
-                      <div className="p-1.5 rounded-lg bg-slate-900 border border-white/5">
-                        <span className="text-[9px] uppercase text-slate-400 block">Aforo</span>
-                        <span className="font-bold text-white">{p.aforoTotal}</span>
-                      </div>
-                      <div className="p-1.5 rounded-lg bg-slate-900 border border-white/5">
-                        <span className="text-[9px] uppercase text-amber-400 block">Palcos</span>
-                        <span className="font-bold text-amber-300">{p.totalPalcos}</span>
-                      </div>
-                      <div className="p-1.5 rounded-lg bg-slate-900 border border-white/5">
-                        <span className="text-[9px] uppercase text-indigo-400 block">Mesas</span>
-                        <span className="font-bold text-indigo-300">{p.totalMesas}</span>
-                      </div>
-                      <div className="p-1.5 rounded-lg bg-slate-900 border border-white/5">
-                        <span className="text-[9px] uppercase text-sky-400 block">Zonas</span>
-                        <span className="font-bold text-sky-300">{p.totalZonas}</span>
-                      </div>
-                    </div>
                   </div>
-
-                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/5">
-                    <button
-                      onClick={() => handleReutilizarPlantilla(p, false)}
-                      className="py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs transition cursor-pointer"
-                    >
-                      Cargar Completo
-                    </button>
-                    <button
-                      onClick={() => handleReutilizarPlantilla(p, true)}
-                      className="py-2 px-3 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 font-bold text-xs transition cursor-pointer"
-                      title="Mantiene los palcos actuales pero aplica la imagen de este recinto"
-                    >
-                      Usar solo Fondo
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onLoadTemplate(tpl.id);
+                      setShowLibraryModal(false);
+                    }}
+                    className="bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 rounded-lg text-xs font-semibold"
+                  >
+                    Clonar al Evento
+                  </button>
                 </div>
               ))}
             </div>
 
-            <div className="flex justify-end pt-2 border-t border-white/10">
-              <button
-                onClick={() => setModalBibliotecaAbierto(false)}
-                className="px-5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs cursor-pointer"
-              >
-                Cerrar
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setShowLibraryModal(false)}
+              className="w-full bg-slate-800 hover:bg-slate-700 py-2 rounded-lg text-xs font-semibold"
+            >
+              Cerrar
+            </button>
           </div>
         </div>
       )}
