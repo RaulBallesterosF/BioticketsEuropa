@@ -1,177 +1,217 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import Database from 'better-sqlite3';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
 
-async function abrirNativo(file) {
-  try {
-    const { default: Database } = await import('better-sqlite3');
-    return { raw: new Database(file), motor: 'better-sqlite3' };
-  } catch (err) {
-    // better-sqlite3 no instalado o sin binario para este sistema: usamos el SQLite integrado de Node.
-    if (!['ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND'].includes(err?.code)) {
-      console.warn('[db] better-sqlite3 no se pudo cargar (' + err.message + '). Usando node:sqlite.');
-    }
-    const { DatabaseSync } = await import('node:sqlite');
-    return { raw: new DatabaseSync(file), motor: 'node:sqlite' };
-  }
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const dataDir = path.join(__dirname, '..', 'data');
+if (!fs.existsSync(dataDir)) {
+  fs.mkdirSync(dataDir, { recursive: true });
 }
 
-export async function abrirDb(file) {
-  if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
-  const { raw, motor } = await abrirNativo(file);
-  raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;');
+const dbPath = process.env.DB_PATH || path.join(dataDir, 'biotickets.sqlite');
+const db = new Database(dbPath);
 
-  const cache = new Map();
-  const stmt = (sql) => {
-    let s = cache.get(sql);
-    if (!s) {
-      s = raw.prepare(sql);
-      cache.set(sql, s);
-    }
-    return s;
-  };
+// Optimización para alta concurrencia en GoDaddy Node.js
+db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
+db.pragma('busy_timeout = 5000');
 
-  let enTx = false;
-  const db = {
-    motor,
-    raw,
-    exec: (sql) => raw.exec(sql),
-    run: (sql, ...p) => stmt(sql).run(...p),
-    get: (sql, ...p) => stmt(sql).get(...p),
-    all: (sql, ...p) => stmt(sql).all(...p),
-    /** Transacción con escritura exclusiva (BEGIN IMMEDIATE): serializa las reservas y compras. */
-    tx(fn) {
-      if (enTx) return fn();
-      raw.exec('BEGIN IMMEDIATE');
-      enTx = true;
-      try {
-        const r = fn();
-        raw.exec('COMMIT');
-        return r;
-      } catch (e) {
-        try {
-          raw.exec('ROLLBACK');
-        } catch {
-          /* ya revertida */
-        }
-        throw e;
-      } finally {
-        enTx = false;
-      }
-    },
-    close: () => raw.close(),
-  };
-  migrar(db);
-  return db;
-}
+db.exec(`
+  -- 1. USUARIOS (Admin, Promotores, Finanzas y Operarios de Puerta)
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    full_name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'GATE_OPERATOR', -- SUPERADMIN | PROMOTER | FINANCE | GATE_OPERATOR
+    assigned_gate TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 
-export const esViolacionUnica = (e) => /UNIQUE constraint failed|constraint failed: UNIQUE|SQLITE_CONSTRAINT/i.test(String(e?.message || e));
+  -- 2. AUDITORÍA INMUTABLE
+  CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT,
+    action TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT,
+    details_json TEXT,
+    ip_address TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 
-function migrar(db) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+  -- 3. BIBLIOTECA DE MAPAS DE RECINTOS (PLANTILLAS MAESTRAS REUTILIZABLES)
+  CREATE TABLE IF NOT EXISTS venue_templates (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    city TEXT NOT NULL,
+    country TEXT NOT NULL DEFAULT 'España',
+    total_capacity INTEGER NOT NULL DEFAULT 0,
+    background_image TEXT,
+    canvas_width INTEGER NOT NULL DEFAULT 1200,
+    canvas_height INTEGER NOT NULL DEFAULT 800,
+    map_json TEXT NOT NULL,
+    created_by TEXT,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 
-    CREATE TABLE IF NOT EXISTS usuarios (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      email TEXT NOT NULL UNIQUE,
-      nombre TEXT NOT NULL,
-      rol TEXT NOT NULL CHECK (rol IN ('SUPER_ADMIN','PROMOTOR','VALIDADOR')),
-      promotor_id INTEGER,
-      pass TEXT NOT NULL,
-      activo INTEGER NOT NULL DEFAULT 1,
-      creado TEXT NOT NULL
-    );
+  -- 4. EVENTOS (Con país, moneda, pasarelas habilitadas y tiempo de bloqueo configurable)
+  CREATE TABLE IF NOT EXISTS events (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    subtitle TEXT,
+    description TEXT,
+    category TEXT NOT NULL DEFAULT 'Concierto',
+    venue_name TEXT NOT NULL,
+    city TEXT NOT NULL,
+    country TEXT NOT NULL DEFAULT 'España',
+    currency TEXT NOT NULL DEFAULT 'EUR', -- EUR | COP
+    enabled_gateways_json TEXT NOT NULL DEFAULT '["STRIPE_CARD","STRIPE_BIZUM"]',
+    event_date TEXT NOT NULL,
+    doors_open TEXT,
+    banner_url TEXT,
+    status TEXT NOT NULL DEFAULT 'DRAFT', -- DRAFT | PUBLISHED | SOLD_OUT | PAST | CANCELLED
+    reservation_timeout_minutes INTEGER NOT NULL DEFAULT 15,
+    source_template_id TEXT,
+    map_canvas_json TEXT,
+    created_by TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 
-    CREATE TABLE IF NOT EXISTS promotores (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      data TEXT NOT NULL
-    );
+  -- 5. LOCALIDADES / ZONAS (Con desglose fiscal y precio final todo incluido)
+  CREATE TABLE IF NOT EXISTS event_zones (
+    id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    color TEXT NOT NULL DEFAULT '#2563EB',
+    zone_type TEXT NOT NULL DEFAULT 'SEATED', -- SEATED | TABLE | GENERAL_ADMISSION
+    sell_whole_table INTEGER NOT NULL DEFAULT 0,
+    base_price REAL NOT NULL DEFAULT 0,
+    service_fee_percent REAL NOT NULL DEFAULT 0,
+    service_fee_fixed REAL NOT NULL DEFAULT 0,
+    tax_percent REAL NOT NULL DEFAULT 21,
+    final_public_price REAL NOT NULL DEFAULT 0,
+    total_capacity INTEGER NOT NULL DEFAULT 0,
+    sold_count INTEGER NOT NULL DEFAULT 0,
+    reserved_count INTEGER NOT NULL DEFAULT 0
+  );
 
-    CREATE TABLE IF NOT EXISTS eventos (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      promotor_id INTEGER,
-      data TEXT NOT NULL
-    );
+  -- 6. ASIENTOS Y MESAS INDIVIDUALES POR EVENTO
+  CREATE TABLE IF NOT EXISTS event_seats (
+    id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    zone_id TEXT NOT NULL REFERENCES event_zones(id) ON DELETE CASCADE,
+    seat_type TEXT NOT NULL DEFAULT 'SEAT', -- SEAT | TABLE | TABLE_SEAT
+    table_group TEXT,
+    row_label TEXT,
+    seat_label TEXT NOT NULL,
+    pos_x REAL NOT NULL,
+    pos_y REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'AVAILABLE', -- AVAILABLE | RESERVED | SOLD | BLOCKED
+    locked_by_session TEXT,
+    locked_until TEXT,
+    order_id TEXT
+  );
 
-    CREATE TABLE IF NOT EXISTS mapas (
-      evento_id INTEGER PRIMARY KEY,
-      data TEXT NOT NULL,
-      actualizado TEXT NOT NULL
-    );
+  CREATE INDEX IF NOT EXISTS idx_seats_event_status ON event_seats(event_id, status);
+  CREATE INDEX IF NOT EXISTS idx_seats_locked_until ON event_seats(locked_until);
 
-    -- Reservas temporales de asientos. La clave primaria impide que dos personas retengan la misma unidad.
-    CREATE TABLE IF NOT EXISTS reservas (
-      evento_id INTEGER NOT NULL,
-      unidad_id TEXT NOT NULL,
-      sid TEXT NOT NULL,
-      expira INTEGER NOT NULL,
-      orden_id TEXT,
-      PRIMARY KEY (evento_id, unidad_id)
-    );
-    CREATE INDEX IF NOT EXISTS ix_reservas_sid ON reservas (sid);
-    CREATE INDEX IF NOT EXISTS ix_reservas_expira ON reservas (expira);
+  -- 7. BLOQUEOS TEMPORALES DE ZONAS GENERALES (DE PIE / SIN NUMERAR)
+  CREATE TABLE IF NOT EXISTS general_admission_locks (
+    id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    zone_id TEXT NOT NULL REFERENCES event_zones(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    expires_at TEXT NOT NULL
+  );
 
-    CREATE TABLE IF NOT EXISTS ordenes (
-      id TEXT PRIMARY KEY,
-      token TEXT NOT NULL,
-      evento_id INTEGER NOT NULL,
-      sid TEXT NOT NULL,
-      email TEXT NOT NULL,
-      nombre TEXT NOT NULL,
-      telefono TEXT,
-      whatsapp_ok INTEGER NOT NULL DEFAULT 0,
-      estado TEXT NOT NULL,          -- PENDIENTE | PAGADA | CANCELADA | EXPIRADA | CONFLICTO
-      moneda TEXT NOT NULL,
-      total_minor INTEGER NOT NULL,
-      items TEXT NOT NULL,
-      modo TEXT NOT NULL,            -- stripe | demo
-      stripe_session TEXT,
-      stripe_payment TEXT,
-      error TEXT,
-      creado TEXT NOT NULL,
-      pagado TEXT
-    );
-    CREATE INDEX IF NOT EXISTS ix_ordenes_sid ON ordenes (sid);
-    CREATE UNIQUE INDEX IF NOT EXISTS ux_ordenes_stripe_session ON ordenes (stripe_session) WHERE stripe_session IS NOT NULL;
+  -- 8. ÓRDENES DE COMPRA Y CUMPLIMIENTO RGPD
+  CREATE TABLE IF NOT EXISTS orders (
+    id TEXT PRIMARY KEY,
+    order_number TEXT NOT NULL UNIQUE,
+    event_id TEXT NOT NULL REFERENCES events(id),
+    buyer_name TEXT NOT NULL,
+    buyer_email TEXT NOT NULL,
+    buyer_phone TEXT NOT NULL,
+    buyer_doc_id TEXT NOT NULL,
+    buyer_country TEXT NOT NULL,
+    delivery_channels_json TEXT NOT NULL DEFAULT '["EMAIL"]',
+    gdpr_privacy_accepted INTEGER NOT NULL DEFAULT 1,
+    gdpr_marketing_accepted INTEGER NOT NULL DEFAULT 0,
+    gdpr_ip TEXT,
+    gdpr_token TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    subtotal_base REAL NOT NULL,
+    total_fees REAL NOT NULL,
+    total_taxes REAL NOT NULL,
+    total_paid REAL NOT NULL,
+    payment_provider TEXT NOT NULL,
+    payment_reference TEXT,
+    status TEXT NOT NULL DEFAULT 'PENDING', -- PENDING | PAID | FAILED | EXPIRED | REFUNDED
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 
-    CREATE TABLE IF NOT EXISTS tickets (
-      id TEXT PRIMARY KEY,           -- identificador interno (va firmado dentro del QR)
-      codigo TEXT NOT NULL UNIQUE,   -- código legible BT-XXXXXXXX
-      orden_id TEXT NOT NULL,
-      evento_id INTEGER NOT NULL,
-      unidad_id TEXT NOT NULL,
-      numero TEXT NOT NULL,
-      zona TEXT NOT NULL,
-      desglose TEXT NOT NULL,        -- JSON en unidades menores (céntimos)
-      estado TEXT NOT NULL DEFAULT 'PAGADO',  -- PAGADO | ANULADO
-      tipo TEXT NOT NULL DEFAULT 'PAGADO',
-      comprador_email TEXT NOT NULL,
-      comprador_nombre TEXT NOT NULL,
-      telefono TEXT,
-      validado_en TEXT,
-      validado_por TEXT,
-      creado TEXT NOT NULL
-    );
-    -- Garantía de base de datos contra la doble venta: una unidad solo puede tener un ticket vigente.
-    CREATE UNIQUE INDEX IF NOT EXISTS ux_ticket_unidad ON tickets (evento_id, unidad_id) WHERE estado <> 'ANULADO';
-    CREATE INDEX IF NOT EXISTS ix_tickets_orden ON tickets (orden_id);
-    CREATE INDEX IF NOT EXISTS ix_tickets_evento ON tickets (evento_id);
+  -- 9. ENTRADAS NOMINATIVAS
+  CREATE TABLE IF NOT EXISTS tickets (
+    id TEXT PRIMARY KEY,
+    ticket_code TEXT NOT NULL UNIQUE,
+    qr_payload TEXT NOT NULL UNIQUE,
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    event_id TEXT NOT NULL REFERENCES events(id),
+    zone_id TEXT NOT NULL REFERENCES event_zones(id),
+    seat_id TEXT,
+    seat_display TEXT NOT NULL,
+    attendee_name TEXT NOT NULL,
+    attendee_doc_id TEXT NOT NULL,
+    attendee_email TEXT,
+    base_price REAL NOT NULL,
+    fee_amount REAL NOT NULL,
+    tax_amount REAL NOT NULL,
+    final_price REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'VALID', -- VALID | USED | CANCELLED
+    checked_in_at TEXT,
+    checked_in_by TEXT,
+    checked_in_gate TEXT
+  );
 
-    CREATE TABLE IF NOT EXISTS envios (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      orden_id TEXT NOT NULL,
-      canal TEXT NOT NULL,           -- email | whatsapp
-      destino TEXT NOT NULL,
-      estado TEXT NOT NULL,          -- ENVIADO | GUARDADO_LOCAL | ERROR | NO_CONFIGURADO
-      detalle TEXT,
-      creado TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS ix_envios_orden ON envios (orden_id);
-  `);
-}
+  -- 10. ACREDITACIONES DE STAFF, MÚSICOS, MESEROS, TAQUILLA Y CAMERINOS
+  CREATE TABLE IF NOT EXISTS event_accreditations (
+    id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    badge_code TEXT NOT NULL UNIQUE,
+    qr_payload TEXT NOT NULL UNIQUE,
+    full_name TEXT NOT NULL,
+    doc_id TEXT NOT NULL,
+    company TEXT NOT NULL,
+    staff_role TEXT NOT NULL,
+    photo_url TEXT,
+    credential_format TEXT NOT NULL DEFAULT 'LANYARD', -- WRISTBAND (Manilla) | LANYARD (Escarapela)
+    allowed_zones_json TEXT NOT NULL DEFAULT '["ACCESO_GENERAL"]',
+    reentry_allowed INTEGER NOT NULL DEFAULT 1,
+    current_inside INTEGER NOT NULL DEFAULT 0,
+    is_revoked INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 
-export function metaGet(db, k) {
-  return db.get('SELECT v FROM meta WHERE k = ?', k)?.v ?? null;
-}
-export function metaSet(db, k, v) {
-  db.run('INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v', k, v);
-}
+  -- 11. HISTORIAL DE ESCANEOS EN PUERTA (SOPORTA SINCRONIZACIÓN OFFLINE)
+  CREATE TABLE IF NOT EXISTS scan_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL,
+    qr_payload TEXT NOT NULL,
+    item_type TEXT NOT NULL, -- TICKET | ACCREDITATION | UNKNOWN
+    scan_direction TEXT NOT NULL DEFAULT 'IN', -- IN | OUT
+    gate_name TEXT NOT NULL,
+    result TEXT NOT NULL, -- GRANTED | DENIED_ALREADY_USED | DENIED_WRONG_ZONE | DENIED_REVOKED | INVALID
+    operator_id TEXT,
+    scanned_at TEXT NOT NULL,
+    synced_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+`);
+
+export default db;
