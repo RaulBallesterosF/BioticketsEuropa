@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   X, ShieldCheck, Mail, MessageSquare, Wallet, CreditCard,
-  Smartphone, Globe, Clock, CheckCircle2, Download, RefreshCw, Ticket
+  Smartphone, Globe, Clock, CheckCircle2, Download, RefreshCw, ExternalLink
 } from 'lucide-react';
 import { EventRecord } from '../types';
 
@@ -197,18 +197,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   if (completedTickets && completedOrder) {
     const cleanWaPhone = String(completedOrder.buyer_phone || '').replace(/[^\d]/g, '');
+    const heroImg = (event as any).banner_url || (event as any).thumbnail_url || '';
 
     return (
-      <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
-        <div className="bg-white rounded-3xl max-w-3xl w-full p-6 md:p-8 shadow-2xl space-y-6 my-8">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-4">
+      <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-4 overflow-y-auto">
+        <div className="bg-[#f5f5f7] rounded-[32px] max-w-3xl w-full p-6 md:p-8 shadow-2xl space-y-6 my-8 border border-white/60">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#d2d2d7] pb-4">
             <div className="flex items-center gap-3">
-              <div className="w-12 h-12 bg-emerald-100 text-emerald-600 rounded-2xl flex items-center justify-center shrink-0">
+              <div className="w-12 h-12 bg-[#0071e3]/10 text-[#0071e3] rounded-2xl flex items-center justify-center shrink-0">
                 <CheckCircle2 className="w-7 h-7" />
               </div>
               <div>
-                <h3 className="text-xl font-extrabold text-slate-900">¡Entradas Emitidas!</h3>
-                <p className="text-xs text-slate-500">
+                <h3 className="text-xl font-extrabold text-[#1d1d1f] tracking-tight">¡Entradas Emitidas!</h3>
+                <p className="text-xs text-[#86868b]">
                   Pedido <strong>{completedOrder.order_number}</strong> · Titular: <strong>{completedOrder.buyer_name}</strong>
                 </p>
               </div>
@@ -218,112 +219,126 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               type="button"
               onClick={handleResend}
               disabled={resending}
-              className="bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5"
+              className="bg-white hover:bg-slate-50 text-[#1d1d1f] border border-[#d2d2d7] text-xs font-bold px-4 py-2.5 rounded-full flex items-center gap-1.5 shadow-sm"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${resending ? 'animate-spin' : ''}`} />
-              {resending ? 'Reenviando...' : 'Reenviar Email / WhatsApp'}
+              {resending ? 'Reenviando...' : 'Reenviar Correo'}
             </button>
           </div>
 
           {deliveryReport && (
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 text-xs space-y-1">
-              <p className="font-bold text-slate-800">Estado de Entrega Automática:</p>
-              <div className="flex flex-wrap gap-3">
+            <div className="bg-white border border-[#d2d2d7] rounded-2xl p-4 text-xs space-y-1 shadow-sm">
+              <p className="font-bold text-[#1d1d1f]">Estado de Entrega:</p>
+              <div className="flex flex-wrap gap-4">
                 <span>
-                  Email ({completedOrder.buyer_email}):{' '}
-                  <strong className={deliveryReport.emailStatus === 'SENT' ? 'text-emerald-600' : 'text-amber-600'}>
+                  Correo ({completedOrder.buyer_email}):{' '}
+                  <strong className={deliveryReport.emailStatus === 'SENT' ? 'text-emerald-600' : 'text-rose-600'}>
                     {deliveryReport.emailStatus}
                   </strong>
                 </span>
                 <span>
                   WhatsApp ({completedOrder.buyer_phone}):{' '}
-                  <strong className={deliveryReport.whatsappStatus === 'SENT' ? 'text-emerald-600' : 'text-amber-600'}>
-                    {deliveryReport.whatsappStatus}
-                  </strong>
+                  <strong className="text-[#0071e3]">{deliveryReport.whatsappStatus}</strong>
                 </span>
               </div>
               {deliveryReport.errors?.length > 0 && (
-                <p className="text-[11px] text-amber-700 pt-1">Nota servidor: {deliveryReport.errors.join(' · ')}</p>
+                <p className="text-[11px] text-rose-600 font-semibold pt-1">
+                  Detalle: {deliveryReport.errors.join(' · ')}
+                </p>
               )}
             </div>
           )}
 
-          {/* DISEÑO VISUAL DE BOLETA OFICIAL CON QR GRÁFICO Y DESCARGA PDF */}
-          <div className="space-y-4 max-h-[55vh] overflow-y-auto pr-1">
+          {/* ESTÉTICA DIGITAL PASS ESTILO ver_ticket.php */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5 max-h-[58vh] overflow-y-auto pr-1">
             {completedTickets.map((t) => {
-              const absolutePdfUrl = `${window.location.origin}${t.pdfDownloadUrl}`;
+              const absolutePassUrl = `${window.location.origin}${t.digitalPassUrl}`;
               const waText = encodeURIComponent(
-                `🎟️ Entrada Oficial Biotickets Europa\nEvento: ${event.title}\nAsistente: ${t.attendee_name}\nLocalidad: ${t.seat_display}\nCódigo: ${t.ticket_code}\nDescargar PDF: ${absolutePdfUrl}`
+                `🎟️ Digital Pass | Biotickets Europa\nEvento: ${event.title}\nAsistente: ${t.attendee_name}\nLocalidad: ${t.seat_display}\nCódigo: ${t.ticket_code}\nVer Pase: ${absolutePassUrl}`
               );
               const waShareUrl = cleanWaPhone ? `https://wa.me/${cleanWaPhone}?text=${waText}` : `https://wa.me/?text=${waText}`;
+              const zoneName = String(t.seat_display || '').split('·')[0].trim();
 
               return (
                 <div
                   key={t.id}
-                  className="border-2 border-slate-900 rounded-3xl overflow-hidden bg-white shadow-md grid grid-cols-1 md:grid-cols-12"
+                  className="bg-white rounded-[28px] overflow-hidden shadow-lg border border-[#d2d2d7] flex flex-col justify-between"
                 >
-                  {/* Cuerpo izquierdo de la boleta */}
-                  <div className="md:col-span-8 p-5 bg-gradient-to-br from-slate-900 via-slate-900 to-slate-800 text-white flex flex-col justify-between space-y-4">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-extrabold tracking-wider uppercase text-emerald-400 flex items-center gap-1.5">
-                        <Ticket className="w-4 h-4" /> BIOTICKETS EUROPA · ENTRADA OFICIAL
-                      </span>
-                      <span className="text-xs font-mono bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 px-2.5 py-0.5 rounded-lg">
-                        {t.ticket_code}
-                      </span>
+                  <div>
+                    {heroImg && (
+                      <img src={heroImg} alt={event.title} className="w-full h-36 object-cover" />
+                    )}
+                    <div className="p-5 text-center">
+                      <div className="text-lg font-extrabold text-[#1d1d1f] leading-tight">
+                        {event.subtitle || event.title}
+                      </div>
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-[#86868b] mt-1">
+                        {event.title}
+                      </div>
                     </div>
 
-                    <div>
-                      <h4 className="text-lg font-black leading-tight">{event.title}</h4>
-                      <p className="text-xs text-slate-300 mt-0.5">
-                        {event.venue_name} · {event.city} ({event.country})
-                      </p>
-                      <p className="text-xs text-emerald-300 font-semibold mt-1">
-                        {new Date(event.event_date).toLocaleString('es-ES')}
-                      </p>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-700 text-xs">
+                    <div className="grid grid-cols-2 gap-3 px-5 py-3.5 bg-[#fbfbfd] border-y border-dashed border-[#d2d2d7] text-left">
                       <div>
-                        <span className="text-[10px] uppercase text-slate-400 block">Localidad</span>
-                        <strong className="text-white">{t.seat_display}</strong>
+                        <div className="text-[10px] uppercase font-bold text-[#86868b]">Localidad</div>
+                        <div className="text-sm font-extrabold text-[#0071e3]">{zoneName}</div>
                       </div>
                       <div>
-                        <span className="text-[10px] uppercase text-slate-400 block">Asistente</span>
-                        <strong className="text-white">{t.attendee_name}</strong>
-                        <span className="text-[11px] text-slate-400 block">{t.attendee_doc_id}</span>
+                        <div className="text-[10px] uppercase font-bold text-[#86868b]">Ubicación</div>
+                        <div className="text-xs font-bold text-[#1d1d1f]">{t.seat_display}</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] uppercase font-bold text-[#86868b]">Asistente</div>
+                        <div className="text-xs font-bold text-[#1d1d1f]">{t.attendee_name}</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] uppercase font-bold text-[#86868b]">Fecha</div>
+                        <div className="text-xs font-bold text-[#1d1d1f]">
+                          {new Date(event.event_date).toLocaleDateString('es-ES')}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-5 text-center">
+                      {t.qrDataUrl && (
+                        <img
+                          src={t.qrDataUrl}
+                          alt={`QR ${t.ticket_code}`}
+                          className="w-36 h-36 mx-auto rounded-2xl border border-[#e5e5ea] p-1.5 mb-2"
+                        />
+                      )}
+                      <div className="font-mono text-base font-extrabold tracking-widest text-[#1d1d1f]">
+                        {t.ticket_code}
                       </div>
                     </div>
                   </div>
 
-                  {/* Talón derecho con QR gráfico y descargas */}
-                  <div className="md:col-span-4 p-4 bg-slate-50 border-t md:border-t-0 md:border-l-2 border-dashed border-slate-300 flex flex-col items-center justify-between gap-3">
-                    {t.qrDataUrl && (
-                      <img
-                        src={t.qrDataUrl}
-                        alt={`QR ${t.ticket_code}`}
-                        className="w-32 h-32 rounded-xl border border-slate-200 bg-white p-1.5"
-                      />
-                    )}
-
-                    <div className="w-full space-y-1.5">
+                  <div className="p-4 pt-0 space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
                       <a
                         href={t.pdfDownloadUrl}
                         download={`${t.ticket_code}.pdf`}
-                        className="w-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 transition"
+                        className="bg-[#0071e3] hover:bg-[#0077ed] text-white text-xs font-bold py-2.5 px-3 rounded-xl flex items-center justify-center gap-1.5 transition"
                       >
-                        <Download className="w-3.5 h-3.5" /> Descargar PDF
+                        <Download className="w-3.5 h-3.5" /> PDF
                       </a>
-
                       <a
-                        href={waShareUrl}
+                        href={t.digitalPassUrl}
                         target="_blank"
                         rel="noreferrer"
-                        className="w-full bg-green-600 hover:bg-green-500 text-white text-xs font-bold py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 transition"
+                        className="bg-[#1d1d1f] hover:bg-black text-white text-xs font-bold py-2.5 px-3 rounded-xl flex items-center justify-center gap-1.5 transition"
                       >
-                        <MessageSquare className="w-3.5 h-3.5" /> Enviar WhatsApp
+                        <ExternalLink className="w-3.5 h-3.5" /> Digital Pass
                       </a>
                     </div>
+
+                    <a
+                      href={waShareUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="w-full bg-[#25D366] hover:bg-[#20bd5a] text-white text-xs font-bold py-2.5 px-3 rounded-xl flex items-center justify-center gap-1.5 transition"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" /> Enviar por WhatsApp
+                    </a>
                   </div>
                 </div>
               );
@@ -333,7 +348,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-full bg-slate-900 hover:bg-slate-800 text-white font-bold py-3.5 rounded-2xl transition"
+            className="w-full bg-[#1d1d1f] hover:bg-black text-white font-bold py-3.5 rounded-2xl transition"
           >
             Finalizar y Volver a Cartelera
           </button>
@@ -343,12 +358,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-4xl w-full shadow-2xl overflow-hidden my-6">
-        <div className="bg-slate-900 text-white px-6 py-4 flex items-center justify-between">
+    <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-[28px] max-w-4xl w-full shadow-2xl overflow-hidden my-6 border border-[#d2d2d7]">
+        <div className="bg-[#1d1d1f] text-white px-6 py-4 flex items-center justify-between">
           <div>
             <h3 className="font-bold text-lg">{event.title}</h3>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#a1a1a6]">
               {event.venue_name} · {event.city} ({event.country})
             </p>
           </div>
@@ -366,11 +381,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
         {pendingStripeOrder ? (
           <div className="p-8 text-center space-y-5">
-            <h4 className="text-xl font-black text-slate-900">Pasarela Segura Stripe Iniciada</h4>
-            <p className="text-xs text-slate-600 max-w-md mx-auto">
+            <h4 className="text-xl font-black text-[#1d1d1f]">Pasarela Segura Stripe Iniciada</h4>
+            <p className="text-xs text-[#86868b] max-w-md mx-auto">
               Orden <strong>{pendingStripeOrder.orderNumber}</strong> creada en estado pendiente. Una vez completado el
-              cargo en Stripe (<span className="font-mono">{pendingStripeOrder.gateway.paymentIntentId}</span>), pulsa
-              verificar para emitir tus entradas oficiales en PDF.
+              cargo en Stripe, pulsa verificar para emitir tus entradas digitales.
             </p>
             {errorMsg && (
               <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-xl text-xs font-semibold max-w-md mx-auto">
@@ -394,7 +408,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   setSubmitting(false);
                 }
               }}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-6 py-3 rounded-xl text-xs"
+              className="bg-[#0071e3] hover:bg-[#0077ed] text-white font-bold px-6 py-3 rounded-xl text-xs"
             >
               {submitting ? 'Verificando con Stripe...' : 'Verificar Pago y Emitir Entradas'}
             </button>
@@ -409,8 +423,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               )}
 
               <div>
-                <h4 className="font-bold text-slate-900 text-sm mb-3 flex items-center gap-2">
-                  <Globe className="w-4 h-4 text-emerald-600" /> 1. Datos del Comprador
+                <h4 className="font-bold text-[#1d1d1f] text-sm mb-3 flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-[#0071e3]" /> 1. Datos del Comprador
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <input
@@ -419,7 +433,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     placeholder="Nombre y Apellidos completos *"
                     value={buyerName}
                     onChange={(e) => setBuyerName(e.target.value)}
-                    className="border border-slate-300 rounded-xl px-3 py-2.5"
+                    className="border border-[#d2d2d7] rounded-xl px-3 py-2.5"
                   />
                   <input
                     type="text"
@@ -427,7 +441,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     placeholder="DNI / NIE / Pasaporte *"
                     value={buyerDocId}
                     onChange={(e) => setBuyerDocId(e.target.value)}
-                    className="border border-slate-300 rounded-xl px-3 py-2.5"
+                    className="border border-[#d2d2d7] rounded-xl px-3 py-2.5"
                   />
                   <input
                     type="email"
@@ -435,7 +449,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     placeholder="Correo electrónico *"
                     value={buyerEmail}
                     onChange={(e) => setBuyerEmail(e.target.value)}
-                    className="border border-slate-300 rounded-xl px-3 py-2.5"
+                    className="border border-[#d2d2d7] rounded-xl px-3 py-2.5"
                   />
                   <input
                     type="tel"
@@ -443,12 +457,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     placeholder="Teléfono WhatsApp (+34 ...) *"
                     value={buyerPhone}
                     onChange={(e) => setBuyerPhone(e.target.value)}
-                    className="border border-slate-300 rounded-xl px-3 py-2.5"
+                    className="border border-[#d2d2d7] rounded-xl px-3 py-2.5"
                   />
                   <select
                     value={buyerCountry}
                     onChange={(e) => setBuyerCountry(e.target.value)}
-                    className="border border-slate-300 rounded-xl px-3 py-2.5 sm:col-span-2 bg-white"
+                    className="border border-[#d2d2d7] rounded-xl px-3 py-2.5 sm:col-span-2 bg-white"
                   >
                     <option value="España">España</option>
                     <option value="Francia">Francia</option>
@@ -462,8 +476,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
               </div>
 
-              <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200 space-y-3">
-                <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+              <div className="bg-[#f5f5f7] p-3.5 rounded-2xl border border-[#d2d2d7] space-y-3">
+                <label className="flex items-center gap-2 text-xs font-semibold text-[#1d1d1f] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={sameAsBuyer}
@@ -473,17 +487,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </label>
 
                 {!sameAsBuyer && (
-                  <div className="space-y-2 pt-2 border-t border-slate-200">
+                  <div className="space-y-2 pt-2 border-t border-[#d2d2d7]">
                     {items.map((item, idx) => (
-                      <div key={item.key} className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs bg-white p-2.5 rounded-xl border border-slate-200">
-                        <p className="sm:col-span-2 font-bold text-slate-700">Asistente {idx + 1}: {item.label}</p>
+                      <div key={item.key} className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs bg-white p-2.5 rounded-xl border border-[#d2d2d7]">
+                        <p className="sm:col-span-2 font-bold text-[#1d1d1f]">Asistente {idx + 1}: {item.label}</p>
                         <input
                           type="text"
                           required
                           placeholder="Nombre completo asistente"
                           value={attendees[idx]?.name || ''}
                           onChange={(e) => updateAttendee(idx, 'name', e.target.value)}
-                          className="border border-slate-300 rounded-lg px-2.5 py-1.5"
+                          className="border border-[#d2d2d7] rounded-lg px-2.5 py-1.5"
                         />
                         <input
                           type="text"
@@ -491,7 +505,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                           placeholder="DNI / NIE / Pasaporte"
                           value={attendees[idx]?.docId || ''}
                           onChange={(e) => updateAttendee(idx, 'docId', e.target.value)}
-                          className="border border-slate-300 rounded-lg px-2.5 py-1.5"
+                          className="border border-[#d2d2d7] rounded-lg px-2.5 py-1.5"
                         />
                       </div>
                     ))}
@@ -500,15 +514,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </div>
 
               <div>
-                <h4 className="font-bold text-slate-900 text-sm mb-2">2. Canales de Envío Automático</h4>
+                <h4 className="font-bold text-[#1d1d1f] text-sm mb-2">2. Canales de Envío</h4>
                 <div className="grid grid-cols-3 gap-2 text-xs">
                   <button
                     type="button"
                     onClick={() => toggleChannel('EMAIL')}
                     className={`p-3 rounded-xl border font-semibold flex flex-col items-center gap-1.5 transition ${
                       deliveryChannels.includes('EMAIL')
-                        ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
-                        : 'bg-white border-slate-200 text-slate-600'
+                        ? 'bg-[#0071e3]/10 border-[#0071e3] text-[#0071e3]'
+                        : 'bg-white border-[#d2d2d7] text-[#86868b]'
                     }`}
                   >
                     <Mail className="w-4 h-4" /> Email PDF
@@ -518,29 +532,29 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     onClick={() => toggleChannel('WHATSAPP')}
                     className={`p-3 rounded-xl border font-semibold flex flex-col items-center gap-1.5 transition ${
                       deliveryChannels.includes('WHATSAPP')
-                        ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
-                        : 'bg-white border-slate-200 text-slate-600'
+                        ? 'bg-[#0071e3]/10 border-[#0071e3] text-[#0071e3]'
+                        : 'bg-white border-[#d2d2d7] text-[#86868b]'
                     }`}
                   >
-                    <MessageSquare className="w-4 h-4" /> WhatsApp PDF
+                    <MessageSquare className="w-4 h-4" /> WhatsApp
                   </button>
                   <button
                     type="button"
                     onClick={() => toggleChannel('WALLET')}
                     className={`p-3 rounded-xl border font-semibold flex flex-col items-center gap-1.5 transition ${
                       deliveryChannels.includes('WALLET')
-                        ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
-                        : 'bg-white border-slate-200 text-slate-600'
+                        ? 'bg-[#0071e3]/10 border-[#0071e3] text-[#0071e3]'
+                        : 'bg-white border-[#d2d2d7] text-[#86868b]'
                     }`}
                   >
-                    <Wallet className="w-4 h-4" /> Wallet Digital
+                    <Wallet className="w-4 h-4" /> Digital Pass
                   </button>
                 </div>
               </div>
 
-              <div className="bg-indigo-50/60 border border-indigo-100 p-3.5 rounded-2xl space-y-2.5 text-xs text-slate-700">
-                <p className="font-bold text-indigo-950 flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-indigo-600" /> Protección de Datos (RGPD Unión Europea)
+              <div className="bg-[#f5f5f7] border border-[#d2d2d7] p-3.5 rounded-2xl space-y-2.5 text-xs text-[#1d1d1f]">
+                <p className="font-bold flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-[#0071e3]" /> Protección de Datos (RGPD Unión Europea)
                 </p>
                 <label className="flex items-start gap-2 cursor-pointer">
                   <input
@@ -551,67 +565,66 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     className="mt-0.5"
                   />
                   <span>
-                    He leído y acepto la <strong>Política de Privacidad</strong> y las Condiciones Generales de Venta.
-                    Autorizo el envío de mis entradas por los canales seleccionados. *
+                    He leído y acepto la <strong>Política de Privacidad</strong> y las Condiciones Generales de Venta. *
                   </span>
                 </label>
-                <label className="flex items-start gap-2 cursor-pointer text-slate-600">
+                <label className="flex items-start gap-2 cursor-pointer text-[#86868b]">
                   <input
                     type="checkbox"
                     checked={gdprMarketingAccepted}
                     onChange={(e) => setGdprMarketingAccepted(e.target.checked)}
                     className="mt-0.5"
                   />
-                  <span>(Opcional) Deseo recibir información sobre preventas exclusivas y próximos eventos.</span>
+                  <span>(Opcional) Deseo recibir información sobre preventas exclusivas.</span>
                 </label>
               </div>
             </div>
 
-            <div className="lg:col-span-5 bg-slate-50 rounded-2xl border border-slate-200 p-4 flex flex-col justify-between space-y-4">
+            <div className="lg:col-span-5 bg-[#f5f5f7] rounded-2xl border border-[#d2d2d7] p-4 flex flex-col justify-between space-y-4">
               <div className="space-y-3">
-                <h4 className="font-bold text-slate-900 text-sm">Resumen de Localidades</h4>
+                <h4 className="font-bold text-[#1d1d1f] text-sm">Resumen de Localidades</h4>
                 <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
                   {items.map((item) => (
-                    <div key={item.key} className="bg-white p-2.5 rounded-xl border border-slate-200 flex justify-between items-center text-xs">
+                    <div key={item.key} className="bg-white p-2.5 rounded-xl border border-[#d2d2d7] flex justify-between items-center text-xs">
                       <div>
-                        <p className="font-bold text-slate-800">{item.label}</p>
-                        <p className="text-[11px] text-slate-400">
+                        <p className="font-bold text-[#1d1d1f]">{item.label}</p>
+                        <p className="text-[11px] text-[#86868b]">
                           Base: {symbol}{item.basePrice} + Gestión: {symbol}{item.feeAmount} + IVA: {symbol}{item.taxAmount}
                         </p>
                       </div>
-                      <span className="font-extrabold text-slate-900">
+                      <span className="font-extrabold text-[#1d1d1f]">
                         {symbol} {item.finalPrice.toLocaleString()}
                       </span>
                     </div>
                   ))}
                 </div>
 
-                <div className="border-t border-slate-200 pt-3 space-y-1 text-xs">
-                  <div className="flex justify-between text-slate-500">
+                <div className="border-t border-[#d2d2d7] pt-3 space-y-1 text-xs">
+                  <div className="flex justify-between text-[#86868b]">
                     <span>Subtotal Base Neta:</span>
                     <span>{symbol} {totalBase.toFixed(2)}</span>
                   </div>
-                  <div className="flex justify-between text-slate-500">
+                  <div className="flex justify-between text-[#86868b]">
                     <span>Gastos de Gestión:</span>
                     <span>{symbol} {totalFees.toFixed(2)}</span>
                   </div>
-                  <div className="flex justify-between text-slate-500">
+                  <div className="flex justify-between text-[#86868b]">
                     <span>IVA / Impuestos:</span>
                     <span>{symbol} {totalTaxes.toFixed(2)}</span>
                   </div>
-                  <div className="flex justify-between text-base font-extrabold text-slate-900 pt-2 border-t border-slate-200">
+                  <div className="flex justify-between text-base font-extrabold text-[#1d1d1f] pt-2 border-t border-[#d2d2d7]">
                     <span>TOTAL A PAGAR:</span>
-                    <span className="text-emerald-600">{symbol} {totalFinal.toLocaleString()}</span>
+                    <span className="text-[#0071e3]">{symbol} {totalFinal.toLocaleString()}</span>
                   </div>
                 </div>
 
                 <div className="pt-2 space-y-2">
-                  <label className="text-xs font-bold text-slate-800 block">Método de Pago Seguro (EUR):</label>
+                  <label className="text-xs font-bold text-[#1d1d1f] block">Método de Pago Seguro (EUR):</label>
                   {enabledGateways.map((gw) => (
                     <label
                       key={gw}
                       className={`flex items-center justify-between p-2.5 rounded-xl border text-xs font-semibold cursor-pointer ${
-                        paymentProvider === gw ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'
+                        paymentProvider === gw ? 'bg-[#1d1d1f] text-white border-[#1d1d1f]' : 'bg-white text-[#1d1d1f] border-[#d2d2d7]'
                       }`}
                     >
                       <span className="flex items-center gap-2">
@@ -637,7 +650,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               <button
                 type="submit"
                 disabled={submitting || secondsLeft <= 0}
-                className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold py-3.5 rounded-2xl shadow-lg transition text-sm"
+                className="w-full bg-[#0071e3] hover:bg-[#0077ed] disabled:opacity-50 text-white font-extrabold py-3.5 rounded-2xl shadow-lg transition text-sm"
               >
                 {submitting ? 'Procesando...' : `Confirmar y Emitir (${symbol} ${totalFinal.toLocaleString()})`}
               </button>
