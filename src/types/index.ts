@@ -1,359 +1,121 @@
-export type UserRole = 'SUPER_ADMIN' | 'PROMOTOR' | 'VALIDADOR' | 'FAN';
+export type UserRole = 'SUPERADMIN' | 'PROMOTER' | 'FINANCE' | 'GATE_OPERATOR';
 
-export interface Usuario {
-  id: number;
-  nombre: string;
+export interface AuthUser {
+  id: string;
+  full_name: string;
   email: string;
-  rol: UserRole;
-  promotorId?: number;
-  permisos?: string[];
+  role: UserRole;
+  assigned_gate?: string | null;
 }
 
-export interface PermisosPromotor {
-  verReportes: boolean;
-  emitirVentas: boolean;
-  generarCortesias: boolean;
-  editarMapas: boolean;
-  accesoScanner: boolean;
-}
+export type ZoneType = 'SEATED' | 'TABLE' | 'GENERAL_ADMISSION';
+export type SeatStatus = 'AVAILABLE' | 'RESERVED' | 'SOLD' | 'BLOCKED';
+export type EventStatus = 'DRAFT' | 'PUBLISHED' | 'SOLD_OUT' | 'PAST' | 'CANCELLED';
 
-export interface Promotor {
-  id: number;
-  nombreEmpresa: string;
-  nitNif: string;
-  direccionLegal: string;
-  representanteLegal: string;
-  correo: string;
-  iban: string;
-  comisionPactadaPct: number;
-  retencionGarantiaPct: number;
-  contratoFirmado: boolean;
-  colorPrimario?: string;
-  subdominio?: string;
-  logoUrl?: string;
-  permisos?: PermisosPromotor;
-}
-
-export type TipoEvento = 'CONCIERTO_UNICO' | 'FERIA_MULTIDIA';
-
-export interface Evento {
-  id: number;
-  nombre: string;
-  pais: 'España' | 'Colombia' | 'México' | 'Estados Unidos' | string;
-  ciudad: string;
-  lugar: string;
-  direccion: string;
-  fecha: string;
-  horaApertura?: string;
-  tipoEvento?: TipoEvento;
-  diasFeria?: number;
-  fechasFeria?: string[];
-  descripcion: string;
-  imagenBanner: string;
-  imagenTicket: string;
-  responsable: string;
-  promotorId: number;
-  codigoPulep: string;
-  ivaPct: number;
-  pulepPct: number;
-  moneda: 'EUR' | 'COP' | 'USD';
-  estado: 'ACTIVO' | 'SOLD_OUT' | 'FINALIZADO' | 'CANCELADO';
-  aforoMaximo?: number;
-  mapaAsociadoId?: string;
-}
-
-export interface FilaAsientos {
+export interface EventZoneConfig {
   id: string;
-  nombre: string;
-  precioBase: number;
-  asientos: number;
-  color?: string;
-  yOffset?: number;
-}
-
-export type FormaMesa = 'REDONDA' | 'CUADRADA' | 'HEXAGONAL' | 'OCTOGONAL' | 'TRIANGULAR' | 'RECTANGULAR';
-
-export interface MesaEspecial {
-  id: string;
-  nombre: string;
-  forma: FormaMesa;
-  sillas: number;
-  disposicionSillas?: 'ALREDEDOR' | 'FRONTAL' | 'LATERALES' | 'HERRADURA';
-  precioSillaBase: number;
-  x?: number;
-  y?: number;
-  tamano?: number;
-  rotacion?: number;
-}
-
-export type ModoVentaPalco = 'COMPLETO' | 'INDIVIDUAL' | 'PAREJAS';
-
-export interface PalcoVIP {
-  id: string;
-  nombre: string;
-  capacidad: number;
-  precioPalcoBase: number;
-  modoVenta?: ModoVentaPalco;
-  precioSillaIndividual?: number;
-  sillasAdicionales?: number;
-  x?: number;
-  y?: number;
-  ancho?: number;
-  alto?: number;
-}
-
-export interface ZonaDePie {
-  id: string;
-  nombre: string;
+  tempId?: string;
+  name: string;
   color: string;
-  precioBase: number;
-  aforoMaximo: number;
-  vendidas: number;
+  zone_type: ZoneType;
+  sell_whole_table: boolean;
+  base_price: number;
+  service_fee_percent: number;
+  service_fee_fixed: number;
+  tax_percent: number;
+  final_public_price: number;
+  total_capacity: number;
+  sold_count?: number;
+  reserved_count?: number;
+  available_capacity?: number;
+}
+
+export interface MapSeatNode {
+  id: string;
+  zone_id: string;
+  seat_type: 'SEAT' | 'TABLE' | 'TABLE_SEAT';
+  table_group?: string | null;
+  row_label?: string | null;
+  seat_label: string;
+  pos_x: number;
+  pos_y: number;
+  status: SeatStatus;
+  locked_by_session?: string | null;
+  locked_until?: string | null;
+}
+
+export interface MapShapeDecoration {
+  id: string;
+  type: 'STAGE' | 'GENERAL_ZONE' | 'RECT' | 'CIRCLE' | 'TEXT';
+  label: string;
+  zone_id?: string;
   x: number;
   y: number;
-  ancho: number;
-  alto: number;
+  width: number;
+  height: number;
+  rotation?: number;
+  color: string;
 }
 
-export interface AforoGeneral {
-  total: number;
-  vendidas: number;
-  precioBase: number;
-  nombre?: string;
+export interface VenueMapData {
+  canvasWidth: number;
+  canvasHeight: number;
+  backgroundImage?: string | null;
+  backgroundOpacity: number;
+  shapes: MapShapeDecoration[];
+  seats: MapSeatNode[];
 }
 
-export interface MapaRecinto {
-  imagenFondo: string;
-  imagenFondoOpacidad?: number;
-  aforoGeneral: AforoGeneral;
-  zonasDePie?: ZonaDePie[];
-  filas: FilaAsientos[];
-  mesas: MesaEspecial[];
-  palcos: PalcoVIP[];
-}
-
-export interface PlantillaRecintoMaestro {
+export interface VenueTemplateSummary {
   id: string;
-  nombre: string;
-  recinto: string;
-  ciudad: string;
-  comentarios: string;
-  aforoTotal: number;
-  totalPalcos: number;
-  totalMesas: number;
-  totalZonas: number;
-  fechaCreacion: string;
-  mapa: MapaRecinto;
+  name: string;
+  city: string;
+  country: string;
+  total_capacity: number;
+  canvas_width: number;
+  canvas_height: number;
+  updated_at: string;
 }
 
-export interface AsientoItem {
+export interface EventRecord {
   id: string;
-  numero: string;
-  tipo: 'FILA' | 'MESA' | 'PALCO' | 'GENERAL' | 'ZONA_PIE';
-  precioBase: number;
-  filaNombre?: string;
-  mesaId?: string;
-  palcoId?: string;
-  zonaId?: string;
-  sillaIndex?: number;
-  diaFeria?: number;
-  modoVenta?: ModoVentaPalco;
+  slug: string;
+  title: string;
+  subtitle?: string;
+  description?: string;
+  category: string;
+  venue_name: string;
+  city: string;
+  country: string;
+  currency: 'EUR' | 'COP';
+  enabled_gateways_json: string;
+  event_date: string;
+  doors_open?: string | null;
+  banner_url?: string | null;
+  status: EventStatus;
+  reservation_timeout_minutes: number;
+  source_template_id?: string | null;
+  map_canvas_json?: string | null;
+  min_price?: number;
+  total_capacity?: number;
+  tickets_sold?: number;
+  gross_revenue?: number;
 }
 
-export interface DesgloseFinanciero {
-  precioBase: number;
-  iva: number;
-  pulep: number;
-  comisionBancaria: number;
-  feeEuroTickets: number;
-  precioTotal: number;
-  moneda: 'EUR' | 'COP' | 'USD';
-}
-
-export type PuntoDeVenta = 'WEB_OFICIAL' | 'TAQUILLA_POS' | 'APP_MOVIL' | 'AFILIADO_PROMOTOR';
-export type MetodoPago = 'TARJETA_STRIPE' | 'APPLE_PAY' | 'GOOGLE_PAY' | 'TRANSFERENCIA_SEPA' | 'EFECTIVO_POS';
-
-export interface Ticket {
+export interface StaffAccreditation {
   id: string;
-  eventoId: number;
-  evento: string;
-  lugar: string;
-  codigoPulep: string;
-  fechaEvento: string;
-  asientoId: string;
-  asientoNumero: string;
-  zonaNombre: string;
-  desgloseFinanciero: DesgloseFinanciero;
-  tipo: 'PAGADO' | 'RESERVADO' | 'CORTESIA' | 'PRENSA';
-  comprador: string;
-  nombreComprador?: string;
-  telefono: string;
-  qrData: string;
-  hmacSignature?: string;
-  ordenId?: string;
-  ordenToken?: string;
-  validado: boolean;
-  fechaValidacion: string | null;
-  validadorNombre?: string;
-  fechaEmision: string;
-  fechaCompra?: string;
-  horaEmision?: string;
-  ciudadComprador: string;
-  puntoDeVenta: PuntoDeVenta;
-  metodoPago: MetodoPago;
-  promotorId: number;
-  promotorNombre: string;
-  stripePaymentId?: string;
-}
-
-export interface ReporteLiquidacion {
-  evento: string;
-  promotor: string;
-  iban: string;
-  totalEntradasVendidas: number;
-  recaudadoTotal: number;
-  desglose: {
-    totalBase: number;
-    totalIva: number;
-    totalPulep: number;
-    totalFeeEuroTickets: number;
-    retencionGarantiaD3: number;
-  };
-  netoAPagarPromotor: number;
-  moneda: 'EUR' | 'COP' | 'USD';
-  fechaLiquidacionD3: string;
-  estadoTransferencia: 'PENDIENTE' | 'PROCESADA' | 'EN_REVISION';
-}
-
-export interface ItemPyG {
-  concepto: string;
-  categoria: 'INGRESOS' | 'IMPUESTOS' | 'COSTOS_PASARELA' | 'COMISIONES_PLATAFORMA' | 'UTILIDAD_NETA';
-  monto: number;
-  porcentaje: number;
-  tipo: 'POSITIVO' | 'NEGATIVO' | 'TOTAL';
-}
-
-export interface ReportePyG {
-  evento: string;
-  promotor: string;
-  moneda: 'EUR' | 'COP' | 'USD';
-  ingresosBrutos: number;
-  baseImponible: number;
-  impuestosTotal: number;
-  ivaMonto: number;
-  pulepMonto: number;
-  comisionesStripe: number;
-  feeEuroTickets: number;
-  fondoGarantiaD3: number;
-  utilidadOperativaBruta: number;
-  utilidadNetaPromotor: number;
-  margenNetoPct: number;
-  items: ItemPyG[];
-}
-
-export interface ValidacionResultado {
-  ok: boolean;
-  estado: 'VALIDO' | 'USADO' | 'INVALIDO';
-  mensaje: string;
-  ticket?: Ticket;
-  fechaValidacion?: string;
-}
-
-export type TipoNotificacion =
-  | 'ASIENTO_RESERVADO'
-  | 'ASIENTO_EXPIRANDO'
-  | 'ASIENTO_LIBERADO'
-  | 'COMPRA_CONFIRMADA'
-  | 'INICIO_EVENTO'
-  | 'PUERTAS_ABIERTAS'
-  | 'CAMBIO_EVENTO'
-  | 'SISTEMA';
-
-export interface NotificacionItem {
-  id: string;
-  tipo: TipoNotificacion;
-  titulo: string;
-  mensaje: string;
-  fecha: string;
-  leida: boolean;
-  eventoId?: number;
-  eventoNombre?: string;
-  asientos?: string[];
-  tiempoRestanteSegundos?: number;
-  accionUrl?: string;
-}
-
-export interface PreferenciasNotificacion {
-  pushHabilitado: boolean;
-  alertasAsientos: boolean;
-  alertasInicioEvento: boolean;
-  alertasPuertasAbiertas: boolean;
-  sonidoHabilitado: boolean;
-}
-
-
-// ───── Tipos de la API real ─────
-export interface EstadoMapaServidor {
-  evento: Evento;
-  mapa: MapaRecinto;
-  idsVendidos: string[];
-  /** Asientos retenidos por OTRAS personas (los tuyos van en misReservas). */
-  idsBloqueados: string[];
-  misReservas: AsientoItem[];
-  segundosRestantes: number;
-  disponibilidadZonas: Record<string, { aforo: number; vendidas: number; bloqueadas: number; disponibles: number }>;
-  ventaAbierta: boolean;
-}
-
-export interface CotizacionServidor {
-  moneda: 'EUR' | 'COP' | 'USD';
-  lineas: { id: string; numero: string; desglose: DesgloseFinanciero }[];
-  total: DesgloseFinanciero;
-  modoPago: 'stripe' | 'demo';
-}
-
-export interface DatosCheckout {
-  eventoId: number;
-  nombre: string;
-  email: string;
-  telefono?: string;
-  whatsappOptIn: boolean;
-  aceptaCondiciones: boolean;
-}
-
-export interface ResultadoCheckout {
-  ordenId: string;
-  token: string;
-  modo: 'stripe' | 'demo';
-  /** Solo con Stripe: página de pago a la que hay que redirigir. */
-  url?: string;
-  /** Solo en modo demo: las entradas ya emitidas. */
-  estado?: string;
-  tickets?: Ticket[];
-}
-
-export interface PedidoServidor {
-  id: string;
-  estado: 'PENDIENTE' | 'PAGADA' | 'CANCELADA' | 'EXPIRADA' | 'CONFLICTO';
-  modo: 'stripe' | 'demo';
-  eventoId: number;
-  email: string;
-  tickets: Ticket[];
-  envios: { canal: string; destino: string; estado: string; creado: string }[];
-  mensaje?: string;
-}
-
-export interface ResultadoEnvio {
-  canal: 'email' | 'whatsapp' | 'todos';
-  estado: 'ENVIADO' | 'GUARDADO_LOCAL' | 'ERROR' | 'NO_CONFIGURADO';
-  detalle?: string;
-}
-
-export interface ConfigPublica {
-  marca: string;
-  pagos: 'stripe' | 'demo';
-  whatsappAutomatico: boolean;
-  emailConfigurado: boolean;
-  maxEntradas: number;
-  holdMinutos: number;
+  event_id: string;
+  badge_code: string;
+  qr_payload: string;
+  full_name: string;
+  doc_id: string;
+  company: string;
+  staff_role: string;
+  photo_url?: string | null;
+  credential_format: 'WRISTBAND' | 'LANYARD';
+  allowed_zones_json: string;
+  reentry_allowed: number;
+  current_inside: number;
+  is_revoked: number;
+  created_at: string;
 }
