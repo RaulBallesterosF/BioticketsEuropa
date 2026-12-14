@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   ScanLine, Wifi, WifiOff, DownloadCloud, RefreshCw, CheckCircle2,
-  XCircle, Users, ShieldCheck, ArrowDownLeft, ArrowUpRight
+  XCircle, Users, ShieldCheck, ArrowDownLeft, ArrowUpRight, AlertTriangle
 } from 'lucide-react';
 import { AuthUser, EventRecord } from '../types';
 
@@ -17,7 +17,6 @@ export const GateScanner: React.FC<GateScannerProps> = ({ token, user }) => {
   const [direction, setDirection] = useState<'IN' | 'OUT'>('IN');
   const [qrInput, setQrInput] = useState<string>('');
 
-  // Modo Offline + Sincronización
   const [offlineMode, setOfflineMode] = useState<boolean>(false);
   const [offlineSyncedAt, setOfflineSyncedAt] = useState<string | null>(null);
   const [pendingOfflineLogs, setPendingOfflineLogs] = useState<any[]>(() => {
@@ -25,7 +24,6 @@ export const GateScanner: React.FC<GateScannerProps> = ({ token, user }) => {
     return saved ? JSON.parse(saved) : [];
   });
 
-  // Resultado último escaneo y estadísticas en tiempo real
   const [lastScanResult, setLastScanResult] = useState<any>(null);
   const [liveStats, setLiveStats] = useState<any>(null);
 
@@ -57,7 +55,6 @@ export const GateScanner: React.FC<GateScannerProps> = ({ token, user }) => {
     return () => clearInterval(interval);
   }, [selectedEventId, offlineMode]);
 
-  // Descargar base local del evento para operar sin internet en puertas
   const downloadOfflineBundle = async () => {
     if (!selectedEventId) return;
     const res = await fetch(`/api/access/events/${selectedEventId}/offline-bundle`, { headers: authHeaders });
@@ -65,10 +62,9 @@ export const GateScanner: React.FC<GateScannerProps> = ({ token, user }) => {
     const bundle = await res.json();
     localStorage.setItem(`bt_offline_bundle_${selectedEventId}`, JSON.stringify(bundle));
     setOfflineSyncedAt(bundle.syncedAt);
-    alert(`Base local descargada: ${bundle.tickets.length} entradas y ${bundle.accreditations.length} acreditaciones listas para modo sin conexión.`);
+    alert(`Caché offline actualizada: ${bundle.tickets.length} entradas válidas y ${bundle.accreditations.length} acreditaciones.`);
   };
 
-  // Subir escaneos guardados offline cuando vuelve la conexión
   const syncPendingLogs = async () => {
     if (pendingOfflineLogs.length === 0 || !selectedEventId) return;
     const res = await fetch('/api/access/sync-offline-logs', {
@@ -77,14 +73,14 @@ export const GateScanner: React.FC<GateScannerProps> = ({ token, user }) => {
       body: JSON.stringify({ eventId: selectedEventId, logs: pendingOfflineLogs })
     });
     if (res.ok) {
+      const summary = await res.json();
       localStorage.removeItem('bt_offline_pending_logs');
       setPendingOfflineLogs([]);
       fetchLiveStats();
-      alert('Lecturas offline sincronizadas con el servidor central.');
+      alert(`Sincronización idempotente completada: ${summary.synced} lecturas procesadas (${summary.conflicts} conflictos detectados).`);
     }
   };
 
-  // Validación Offline contra el paquete descargado
   const validateOffline = (payload: string) => {
     const raw = localStorage.getItem(`bt_offline_bundle_${selectedEventId}`);
     if (!raw) {
@@ -92,16 +88,17 @@ export const GateScanner: React.FC<GateScannerProps> = ({ token, user }) => {
     }
     const bundle = JSON.parse(raw);
     const nowIso = new Date().toISOString();
+    const scanUuid = `off_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
     if (payload.startsWith('BT_TKT|')) {
       const idx = bundle.tickets.findIndex((t: any) => t.qr_payload === payload);
-      if (idx === -1) return { granted: false, reason: 'ENTRADA NO ENCONTRADA EN ESTE EVENTO' };
+      if (idx === -1) return { granted: false, reason: 'ENTRADA NO VÁLIDA O PENDIENTE DE PAGO' };
       const tkt = bundle.tickets[idx];
-      if (tkt.status === 'USED') {
+      if (tkt.status !== 'VALID') {
         return {
           granted: false,
-          reason: 'ENTRADA YA UTILIZADA (MODO OFFLINE)',
-          holder: { name: tkt.attendee_name, docId: tkt.attendee_doc_id, detail: tkt.seat_display }
+          reason: `ENTRADA NO DISPONIBLE (ESTADO LOCAL: ${tkt.status})`,
+          holder: { name: tkt.attendee_name, detail: tkt.seat_display }
         };
       }
       bundle.tickets[idx].status = 'USED';
@@ -109,41 +106,57 @@ export const GateScanner: React.FC<GateScannerProps> = ({ token, user }) => {
 
       const nextLogs = [
         ...pendingOfflineLogs,
-        { qrPayload: payload, itemType: 'TICKET', direction: 'IN', gateZone, result: 'GRANTED', scannedAt: nowIso }
+        { scanUuid, qrPayload: payload, itemType: 'TICKET', direction: 'IN', gateZone, result: 'GRANTED', scannedAt: nowIso }
       ];
       setPendingOfflineLogs(nextLogs);
       localStorage.setItem('bt_offline_pending_logs', JSON.stringify(nextLogs));
 
       return {
         granted: true,
+        provisional: true,
         type: 'PUBLIC_TICKET',
-        holder: { name: tkt.attendee_name, docId: tkt.attendee_doc_id, detail: tkt.seat_display }
+        holder: { name: tkt.attendee_name, detail: tkt.seat_display }
       };
     }
 
     if (payload.startsWith('BT_STF|')) {
-      const badge = bundle.accreditations.find((a: any) => a.qr_payload === payload);
-      if (!badge || badge.is_revoked) return { granted: false, reason: 'ACREDITACIÓN REVOCADA O INVÁLIDA' };
+      const badgeIdx = bundle.accreditations.findIndex((a: any) => a.qr_payload === payload);
+      if (badgeIdx === -1) return { granted: false, reason: 'ACREDITACIÓN REVOCADA O INEXISTENTE' };
+      const badge = bundle.accreditations[badgeIdx];
+
       const allowed = JSON.parse(badge.allowed_zones_json || '[]');
       if (!allowed.includes('ALL_ACCESS') && !allowed.includes(gateZone)) {
         return {
           granted: false,
           reason: `SIN PERMISO PARA ZONA ${gateZone}`,
-          holder: { name: badge.full_name, role: badge.staff_role, company: badge.company, photo: badge.photo_url }
+          holder: { name: badge.full_name, role: badge.staff_role, company: badge.company }
         };
       }
+
+      if (direction === 'IN' && !badge.reentry_allowed && badge.current_inside === 1) {
+        return {
+          granted: false,
+          reason: 'CREDENCIAL SIN RE-INGRESO (YA FIGURA DENTRO)',
+          holder: { name: badge.full_name, role: badge.staff_role, company: badge.company }
+        };
+      }
+
+      bundle.accreditations[badgeIdx].current_inside = direction === 'IN' ? 1 : 0;
+      localStorage.setItem(`bt_offline_bundle_${selectedEventId}`, JSON.stringify(bundle));
+
       const nextLogs = [
         ...pendingOfflineLogs,
-        { qrPayload: payload, itemType: 'ACCREDITATION', direction, gateZone, result: 'GRANTED', scannedAt: nowIso }
+        { scanUuid, qrPayload: payload, itemType: 'ACCREDITATION', direction, gateZone, result: 'GRANTED', scannedAt: nowIso }
       ];
       setPendingOfflineLogs(nextLogs);
       localStorage.setItem('bt_offline_pending_logs', JSON.stringify(nextLogs));
 
       return {
         granted: true,
+        provisional: true,
         type: 'STAFF_ACCREDITATION',
         direction,
-        holder: { name: badge.full_name, docId: badge.doc_id, role: badge.staff_role, company: badge.company, photo: badge.photo_url }
+        holder: { name: badge.full_name, role: badge.staff_role, company: badge.company }
       };
     }
 
@@ -182,7 +195,16 @@ export const GateScanner: React.FC<GateScannerProps> = ({ token, user }) => {
 
   return (
     <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-6">
-      {/* CONFIGURACIÓN DE PUERTA, MODO OFFLINE Y SINCRONIZACIÓN */}
+      {offlineMode && (
+        <div className="bg-amber-500/15 border border-amber-500/40 text-amber-200 px-4 py-3 rounded-2xl text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>
+            <strong>Modo Desconectado Provisional:</strong> Las validaciones se guardan localmente en este dispositivo y
+            se reconciliarán con el servidor central al pulsar <em>Subir</em> cuando recuperes conexión.
+          </span>
+        </div>
+      )}
+
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <select
@@ -264,7 +286,6 @@ export const GateScanner: React.FC<GateScannerProps> = ({ token, user }) => {
         </div>
       </div>
 
-      {/* ESCÁNER QR (PISTOLA LÁSER O ENTRADA MANUAL) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-5">
           <div className="flex items-center justify-between">
@@ -293,7 +314,6 @@ export const GateScanner: React.FC<GateScannerProps> = ({ token, user }) => {
             </button>
           </form>
 
-          {/* TARJETA DE RESULTADO INMEDIATO (VERDE / ROJO) */}
           {lastScanResult && (
             <div
               className={`rounded-2xl p-5 border-2 space-y-3 ${
@@ -310,7 +330,11 @@ export const GateScanner: React.FC<GateScannerProps> = ({ token, user }) => {
                 )}
                 <div>
                   <p className="text-lg font-black uppercase">
-                    {lastScanResult.granted ? 'ACCESO PERMITIDO' : 'ACCESO DENEGADO'}
+                    {lastScanResult.granted
+                      ? lastScanResult.provisional
+                        ? 'ACCESO PROVISIONAL (OFFLINE)'
+                        : 'ACCESO PERMITIDO'
+                      : 'ACCESO DENEGADO'}
                   </p>
                   <p className="text-xs font-semibold">
                     {lastScanResult.granted
@@ -347,7 +371,6 @@ export const GateScanner: React.FC<GateScannerProps> = ({ token, user }) => {
           )}
         </div>
 
-        {/* REPORTES EN TIEMPO REAL DE AFORO Y PUERTAS */}
         <div className="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-5">
           <h3 className="font-black text-base flex items-center gap-2">
             <Users className="w-5 h-5 text-indigo-400" /> Aforo y Control en Tiempo Real
