@@ -1,152 +1,412 @@
 import React, { useState, useRef } from 'react';
 import {
-  Layers, Plus, Trash2, Upload, Save, FolderOpen, CircleDot,
-  Square, Grid, Users, ZoomIn, ZoomOut, RotateCcw, Calculator
+  Plus, Trash2, Layers, LayoutGrid, CircleDot, Square,
+  Move, RotateCcw, Image as ImageIcon, CheckCircle2, ArrowRight, ArrowLeft
 } from 'lucide-react';
-import {
-  EventZoneConfig,
-  MapSeatNode,
-  MapShapeDecoration,
-  VenueMapData,
-  VenueTemplateSummary,
-  ZoneType
-} from '../types';
 
-interface SeatMapStudioProps {
-  currency: 'EUR' | 'COP';
-  initialZones: EventZoneConfig[];
-  initialMap: VenueMapData;
-  templates: VenueTemplateSummary[];
-  onLoadTemplate: (templateId: string) => Promise<void>;
-  onSaveToLibrary: (
-    meta: { name: string; city: string; country: string },
-    mapData: VenueMapData,
-    totalCapacity: number
-  ) => Promise<void>;
-  onChange: (zones: EventZoneConfig[], mapData: VenueMapData) => void;
+export interface StudioZone {
+  id: string;
+  name: string;
+  color: string;
+  zone_type: 'SEATED' | 'GENERAL';
+  sell_whole_table?: boolean;
+  base_price: number;
+  service_fee_percent: number;
+  service_fee_fixed: number;
+  tax_percent: number;
+  total_capacity: number;
 }
 
-export const SeatMapStudio: React.FC<SeatMapStudioProps> = ({
-  currency,
-  initialZones,
-  initialMap,
-  templates,
-  onLoadTemplate,
-  onSaveToLibrary,
-  onChange
-}) => {
-  const [zones, setZones] = useState<EventZoneConfig[]>(initialZones);
-  const [mapData, setMapData] = useState<VenueMapData>(initialMap);
-  const [activeZoneId, setActiveZoneId] = useState<string>(initialZones[0]?.id || '');
-  const [zoom, setZoom] = useState<number>(0.85);
-  const [selectedTool, setSelectedTool] = useState<'SELECT' | 'ROW_BLOCK' | 'TABLE' | 'GA_ZONE' | 'STAGE'>('SELECT');
+export interface StudioSeat {
+  id: string;
+  zone_id: string;
+  seat_type: 'SEAT' | 'TABLE_SEAT';
+  table_group?: string;
+  table_shape?: 'ROUND' | 'RECT';
+  row_label?: string;
+  seat_label: string;
+  pos_x: number;
+  pos_y: number;
+  status: 'AVAILABLE' | 'BLOCKED' | 'RESERVED' | 'SOLD';
+}
 
-  // Generador de formas prediseñadas
-  const [genRows, setGenRows] = useState(5);
-  const [genCols, setGenCols] = useState(10);
-  const [genStartRow, setGenStartRow] = useState('A');
-  const [genCurve, setGenCurve] = useState(0);
-  const [tableSeatsCount, setTableSeatsCount] = useState(8);
-  const [tableLabel, setTableLabel] = useState('Mesa 1');
+export interface StudioShape {
+  id: string;
+  type: 'STAGE' | 'GENERAL_ZONE' | 'LABEL';
+  zone_id?: string;
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: string;
+}
 
-  // Biblioteca de mapas
-  const [showLibraryModal, setShowLibraryModal] = useState(false);
-  const [templateName, setTemplateName] = useState('');
-  const [templateCity, setTemplateCity] = useState('Madrid');
-  const [templateCountry, setTemplateCountry] = useState('España');
+export interface MapCanvasData {
+  width: number;
+  height: number;
+  backgroundImage?: string;
+  seats: StudioSeat[];
+  shapes: StudioShape[];
+}
 
-  // Arrastre de elementos en el lienzo
-  const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dragType, setDragType] = useState<'SEAT' | 'SHAPE' | null>(null);
-  const svgRef = useRef<SVGSVGElement | null>(null);
+interface SeatMapStudioProps {
+  zones: StudioZone[];
+  mapData: MapCanvasData;
+  onChange: (zones: StudioZone[], mapData: MapCanvasData) => void;
+}
 
-  const symbol = currency === 'EUR' ? '€' : 'COP $';
+type StructureKind = 'ROUND_TABLES' | 'RECT_TABLES' | 'SEATED_ROWS' | 'GENERAL_AREA';
 
-  // Cálculo transparente: Base Neta + Comisión (% + Fija) + IVA = PVP Final Todo Incluido
-  const computeFinalPrice = (base: number, feePct: number, feeFix: number, taxPct: number) => {
-    const fee = base * (feePct / 100) + feeFix;
-    const tax = (base + fee) * (taxPct / 100);
-    return Number((base + fee + tax).toFixed(2));
-  };
+interface ZoneWizardDraft {
+  id: string;
+  name: string;
+  color: string;
+  structure: StructureKind;
+  unitCount: number;     // Nº de palcos, mesas o filas (o aforo si es General)
+  seatsPerUnit: number;  // Personas por palco/mesa o sillas por fila
+  sellWholeTable: boolean;
+  basePrice: number;
+  feePercent: number;
+  taxPercent: number;
+}
 
-  const syncUp = (nextZones: EventZoneConfig[], nextMap: VenueMapData) => {
-    setZones(nextZones);
-    setMapData(nextMap);
-    onChange(nextZones, nextMap);
-  };
+const PRESET_COLORS = ['#0071E3', '#10B981', '#8B5CF6', '#F59E0B', '#EC4899', '#06B6D4'];
 
-  const recalculateZoneCapacities = (currentZones: EventZoneConfig[], nextMap: VenueMapData) => {
-    const updatedZones = currentZones.map((z) => {
-      if (z.zone_type === 'GENERAL_ADMISSION') return z;
-      const count = nextMap.seats.filter((s) => s.zone_id === z.id).length;
-      return { ...z, total_capacity: count };
-    });
-    syncUp(updatedZones, nextMap);
-  };
+export const SeatMapStudio: React.FC<SeatMapStudioProps> = ({ zones, mapData, onChange }) => {
+  // Paso 1: Configurar localidades mediante formulario | Paso 2: Ubicar/Arrastrar en el plano
+  const [step, setStep] = useState<'WIZARD' | 'CANVAS'>(mapData.seats.length > 0 || mapData.shapes.length > 0 ? 'CANVAS' : 'WIZARD');
 
-  const handleAddZone = () => {
-    const id = `zone_${Date.now()}`;
-    const defaultTax = currency === 'EUR' ? 21 : 19;
-    const base = currency === 'EUR' ? 40 : 120000;
-    const newZone: EventZoneConfig = {
-      id,
-      tempId: id,
-      name: `Localidad ${zones.length + 1}`,
-      color: ['#2563EB', '#10B981', '#F59E0B', '#EC4899', '#8B5CF6', '#06B6D4'][zones.length % 6],
-      zone_type: 'SEATED',
-      sell_whole_table: false,
-      base_price: base,
-      service_fee_percent: 10,
-      service_fee_fixed: 0,
-      tax_percent: defaultTax,
-      final_public_price: computeFinalPrice(base, 10, 0, defaultTax),
-      total_capacity: 0
-    };
-    const updated = [...zones, newZone];
-    setActiveZoneId(id);
-    syncUp(updated, mapData);
-  };
-
-  const handleDeleteZone = (zoneId: string) => {
-    const hasSold = mapData.seats.some((s) => s.zone_id === zoneId && (s.status === 'SOLD' || s.status === 'RESERVED'));
-    if (hasSold) {
-      alert('No puedes eliminar una localidad que ya tiene asientos vendidos o reservados.');
-      return;
+  const [drafts, setDrafts] = useState<ZoneWizardDraft[]>(() => {
+    if (zones.length > 0) {
+      return zones.map((z, idx) => ({
+        id: z.id,
+        name: z.name,
+        color: z.color || PRESET_COLORS[idx % PRESET_COLORS.length],
+        structure: z.zone_type === 'GENERAL' ? 'GENERAL_AREA' : (z.sell_whole_table ? 'ROUND_TABLES' : 'SEATED_ROWS'),
+        unitCount: z.zone_type === 'GENERAL' ? (z.total_capacity || 100) : 4,
+        seatsPerUnit: z.zone_type === 'GENERAL' ? 1 : 6,
+        sellWholeTable: Boolean(z.sell_whole_table),
+        basePrice: Number(z.base_price || 30),
+        feePercent: Number(z.service_fee_percent || 10),
+        taxPercent: Number(z.tax_percent || 21)
+      }));
     }
-    const nextZones = zones.filter((z) => z.id !== zoneId);
-    const nextSeats = mapData.seats.filter((s) => s.zone_id !== zoneId);
-    const nextShapes = mapData.shapes.filter((sh) => sh.zone_id !== zoneId);
-    if (activeZoneId === zoneId) setActiveZoneId(nextZones[0]?.id || '');
-    syncUp(nextZones, { ...mapData, seats: nextSeats, shapes: nextShapes });
+    return [
+      {
+        id: `zone_${Date.now()}_1`,
+        name: 'Palcos Diamante',
+        color: '#0071E3',
+        structure: 'ROUND_TABLES',
+        unitCount: 4,
+        seatsPerUnit: 6,
+        sellWholeTable: true,
+        basePrice: 120,
+        feePercent: 10,
+        taxPercent: 21
+      },
+      {
+        id: `zone_${Date.now()}_2`,
+        name: 'Zona General',
+        color: '#10B981',
+        structure: 'GENERAL_AREA',
+        unitCount: 200,
+        seatsPerUnit: 1,
+        sellWholeTable: false,
+        basePrice: 35,
+        feePercent: 10,
+        taxPercent: 21
+      }
+    ];
+  });
+
+  // Estado de arrastre fluido con referencias para no perder ningún píxel al soltar
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const draggingRef = useRef<{
+    kind: 'SHAPE' | 'GROUP' | 'SEAT';
+    key: string;
+    lastSvgX: number;
+    lastSvgY: number;
+  } | null>(null);
+
+  const [localMap, setLocalMap] = useState<MapCanvasData>(mapData);
+  const localMapRef = useRef<MapCanvasData>(mapData);
+  localMapRef.current = localMap;
+
+  const [localZones, setLocalZones] = useState<StudioZone[]>(zones);
+  const localZonesRef = useRef<StudioZone[]>(zones);
+  localZonesRef.current = localZones;
+
+  // Sincronizar si el padre carga un evento existente
+  React.useEffect(() => {
+    setLocalMap(mapData);
+    setLocalZones(zones);
+  }, [mapData, zones]);
+
+  const addDraftZone = () => {
+    const idx = drafts.length;
+    setDrafts([
+      ...drafts,
+      {
+        id: `zone_${Date.now()}_${idx}`,
+        name: `Localidad ${idx + 1}`,
+        color: PRESET_COLORS[idx % PRESET_COLORS.length],
+        structure: 'SEATED_ROWS',
+        unitCount: 3,
+        seatsPerUnit: 8,
+        sellWholeTable: false,
+        basePrice: 45,
+        feePercent: 10,
+        taxPercent: 21
+      }
+    ]);
   };
 
-  const updateZoneField = (zoneId: string, field: keyof EventZoneConfig, value: any) => {
-    const updated = zones.map((z) => {
-      if (z.id !== zoneId) return z;
-      const next = { ...z, [field]: value };
-      next.final_public_price = computeFinalPrice(
-        Number(next.base_price),
-        Number(next.service_fee_percent),
-        Number(next.service_fee_fixed),
-        Number(next.tax_percent)
-      );
-      return next;
+  const updateDraft = (id: string, patch: Partial<ZoneWizardDraft>) => {
+    setDrafts((prev) => prev.map((d) => (d.id === id ? { ...d, ...patch } : d)));
+  };
+
+  const removeDraft = (id: string) => {
+    if (drafts.length <= 1) return;
+    setDrafts((prev) => prev.filter((d) => d.id !== id));
+  };
+
+  // Construye automáticamente el plano ordenado a partir del formulario
+  const buildMapFromWizard = () => {
+    const builtZones: StudioZone[] = [];
+    const builtSeats: StudioSeat[] = [];
+    const builtShapes: StudioShape[] = [
+      {
+        id: 'stage_main',
+        type: 'STAGE',
+        label: 'ESCENARIO PRINCIPAL',
+        x: 280,
+        y: 24,
+        width: 440,
+        height: 58,
+        color: '#1d1d1f'
+      }
+    ];
+
+    let cursorY = 125;
+
+    drafts.forEach((d, zIdx) => {
+      const capacity = d.structure === 'GENERAL_AREA'
+        ? Math.max(1, Number(d.unitCount))
+        : Math.max(1, Number(d.unitCount)) * Math.max(1, Number(d.seatsPerUnit));
+
+      builtZones.push({
+        id: d.id,
+        name: d.name,
+        color: d.color,
+        zone_type: d.structure === 'GENERAL_AREA' ? 'GENERAL' : 'SEATED',
+        sell_whole_table: d.structure === 'ROUND_TABLES' || d.structure === 'RECT_TABLES' ? d.sellWholeTable : false,
+        base_price: Number(d.basePrice || 0),
+        service_fee_percent: Number(d.feePercent || 0),
+        service_fee_fixed: 0,
+        tax_percent: Number(d.taxPercent || 21),
+        total_capacity: capacity
+      });
+
+      if (d.structure === 'GENERAL_AREA') {
+        builtShapes.push({
+          id: `gzone_${d.id}`,
+          type: 'GENERAL_ZONE',
+          zone_id: d.id,
+          label: `${d.name.toUpperCase()} · Aforo: ${capacity} personas`,
+          x: 200,
+          y: cursorY,
+          width: 600,
+          height: 110,
+          color: d.color
+        });
+        cursorY += 135;
+      } else if (d.structure === 'ROUND_TABLES') {
+        const tables = Math.max(1, Number(d.unitCount));
+        const perTable = Math.max(2, Number(d.seatsPerUnit));
+        const cols = Math.min(4, tables);
+        const spacingX = 210;
+        const startX = 500 - ((cols - 1) * spacingX) / 2;
+
+        for (let t = 0; t < tables; t++) {
+          const col = t % cols;
+          const row = Math.floor(t / cols);
+          const cx = startX + col * spacingX;
+          const cy = cursorY + 45 + row * 145;
+          const groupKey = `${d.id}_round_${t + 1}`;
+          const tableTitle = `${d.name} #${t + 1}`;
+          const radius = 38;
+
+          for (let s = 0; s < perTable; s++) {
+            const angle = (2 * Math.PI * s) / perTable - Math.PI / 2;
+            builtSeats.push({
+              id: `st_${d.id}_${t}_${s}_${Math.random().toString(36).slice(2, 5)}`,
+              zone_id: d.id,
+              seat_type: 'TABLE_SEAT',
+              table_group: groupKey,
+              table_shape: 'ROUND',
+              row_label: tableTitle,
+              seat_label: `${tableTitle} · Silla ${s + 1}`,
+              pos_x: Math.round(cx + radius * Math.cos(angle)),
+              pos_y: Math.round(cy + radius * Math.sin(angle)),
+              status: 'AVAILABLE'
+            });
+          }
+        }
+        const totalTableRows = Math.ceil(tables / cols);
+        cursorY += totalTableRows * 145 + 25;
+      } else if (d.structure === 'RECT_TABLES') {
+        const tables = Math.max(1, Number(d.unitCount));
+        const perTable = Math.max(2, Number(d.seatsPerUnit));
+        const topCount = Math.ceil(perTable / 2);
+        const cols = Math.min(3, tables);
+        const spacingX = 260;
+        const startX = 500 - ((cols - 1) * spacingX) / 2;
+
+        for (let t = 0; t < tables; t++) {
+          const col = t % cols;
+          const row = Math.floor(t / cols);
+          const cx = startX + col * spacingX;
+          const cy = cursorY + 40 + row * 120;
+          const groupKey = `${d.id}_rect_${t + 1}`;
+          const tableTitle = `${d.name} #${t + 1}`;
+
+          for (let s = 0; s < perTable; s++) {
+            const isTop = s < topCount;
+            const idxInSide = isTop ? s : s - topCount;
+            const sideTotal = isTop ? topCount : perTable - topCount;
+            const offsetX = (idxInSide - (sideTotal - 1) / 2) * 32;
+            const offsetY = isTop ? -24 : 24;
+
+            builtSeats.push({
+              id: `st_${d.id}_${t}_${s}_${Math.random().toString(36).slice(2, 5)}`,
+              zone_id: d.id,
+              seat_type: 'TABLE_SEAT',
+              table_group: groupKey,
+              table_shape: 'RECT',
+              row_label: tableTitle,
+              seat_label: `${tableTitle} · Silla ${s + 1}`,
+              pos_x: Math.round(cx + offsetX),
+              pos_y: Math.round(cy + offsetY),
+              status: 'AVAILABLE'
+            });
+          }
+        }
+        const totalTableRows = Math.ceil(tables / cols);
+        cursorY += totalTableRows * 120 + 25;
+      } else {
+        // Filas numeradas
+        const rows = Math.max(1, Number(d.unitCount));
+        const cols = Math.max(1, Number(d.seatsPerUnit));
+        const spacingX = 32;
+        const startX = 500 - ((cols - 1) * spacingX) / 2;
+
+        for (let r = 0; r < rows; r++) {
+          const rowLetter = String.fromCharCode(65 + ((zIdx * 5 + r) % 26));
+          const groupKey = `${d.id}_row_${rowLetter}`;
+          for (let s = 0; s < cols; s++) {
+            builtSeats.push({
+              id: `st_${d.id}_${r}_${s}_${Math.random().toString(36).slice(2, 5)}`,
+              zone_id: d.id,
+              seat_type: 'SEAT',
+              table_group: groupKey,
+              row_label: `Fila ${rowLetter}`,
+              seat_label: `${rowLetter}-${s + 1}`,
+              pos_x: Math.round(startX + s * spacingX),
+              pos_y: Math.round(cursorY + r * 34),
+              status: 'AVAILABLE'
+            });
+          }
+        }
+        cursorY += rows * 34 + 35;
+      }
     });
 
-    // Sincronizar etiqueta si es una forma de admisión general
-    const nextShapes = mapData.shapes.map((sh) => {
-      if (sh.type === 'GENERAL_ZONE' && sh.zone_id === zoneId) {
-        const zObj = updated.find((item) => item.id === zoneId);
+    const finalHeight = Math.max(650, cursorY + 60);
+    const nextMap: MapCanvasData = {
+      width: 1000,
+      height: finalHeight,
+      backgroundImage: localMap.backgroundImage,
+      seats: builtSeats,
+      shapes: builtShapes
+    };
+
+    setLocalZones(builtZones);
+    setLocalMap(nextMap);
+    onChange(builtZones, nextMap);
+    setStep('CANVAS');
+  };
+
+  // Conversión exacta de píxeles de pantalla a coordenadas del viewBox SVG
+  const clientToSvg = (clientX: number, clientY: number) => {
+    const svg = svgRef.current;
+    if (!svg) return { x: 0, y: 0 };
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return { x: 0, y: 0 };
+    const transformed = pt.matrixTransform(ctm.inverse());
+    return { x: transformed.x, y: transformed.y };
+  };
+
+  const handlePointerDown = (
+    e: React.PointerEvent,
+    kind: 'SHAPE' | 'GROUP' | 'SEAT',
+    key: string
+  ) => {
+    e.stopPropagation();
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    const pt = clientToSvg(e.clientX, e.clientY);
+    draggingRef.current = { kind, key, lastSvgX: pt.x, lastSvgY: pt.y };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const drag = draggingRef.current;
+    if (!drag) return;
+    const pt = clientToSvg(e.clientX, e.clientY);
+    const dx = pt.x - drag.lastSvgX;
+    const dy = pt.y - drag.lastSvgY;
+    if (Math.abs(dx) < 0.2 && Math.abs(dy) < 0.2) return;
+
+    drag.lastSvgX = pt.x;
+    drag.lastSvgY = pt.y;
+
+    setLocalMap((prev) => {
+      if (drag.kind === 'SHAPE') {
         return {
-          ...sh,
-          color: zObj?.color || sh.color,
-          label: `${zObj?.name || 'ZONA GENERAL'} (${zObj?.total_capacity || 0} cupos)`
+          ...prev,
+          shapes: prev.shapes.map((sh) =>
+            sh.id === drag.key ? { ...sh, x: Math.round(sh.x + dx), y: Math.round(sh.y + dy) } : sh
+          )
         };
       }
-      return sh;
+      if (drag.kind === 'GROUP') {
+        return {
+          ...prev,
+          seats: prev.seats.map((st) =>
+            st.table_group === drag.key
+              ? { ...st, pos_x: Math.round(st.pos_x + dx), pos_y: Math.round(st.pos_y + dy) }
+              : st
+          )
+        };
+      }
+      return {
+        ...prev,
+        seats: prev.seats.map((st) =>
+          st.id === drag.key
+            ? { ...st, pos_x: Math.round(st.pos_x + dx), pos_y: Math.round(st.pos_y + dy) }
+            : st
+        )
+      };
     });
+  };
 
-    syncUp(updated, { ...mapData, shapes: nextShapes });
+  const handlePointerUp = () => {
+    if (draggingRef.current) {
+      draggingRef.current = null;
+      onChange(localZonesRef.current, localMapRef.current);
+    }
   };
 
   const handleBackgroundUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -154,532 +414,341 @@ export const SeatMapStudio: React.FC<SeatMapStudioProps> = ({
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      syncUp(zones, { ...mapData, backgroundImage: reader.result as string });
+      const next = { ...localMapRef.current, backgroundImage: reader.result as string };
+      setLocalMap(next);
+      onChange(localZonesRef.current, next);
     };
     reader.readAsDataURL(file);
   };
 
-  const handleCanvasClick = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (selectedTool === 'SELECT' || !svgRef.current) return;
-    const rect = svgRef.current.getBoundingClientRect();
-    const clickX = Math.round((e.clientX - rect.left) / zoom);
-    const clickY = Math.round((e.clientY - rect.top) / zoom);
-
-    if (selectedTool === 'STAGE') {
-      const stage: MapShapeDecoration = {
-        id: `shape_${Date.now()}`,
-        type: 'STAGE',
-        label: 'ESCENARIO',
-        x: clickX - 180,
-        y: clickY - 40,
-        width: 360,
-        height: 80,
-        color: '#1E293B'
-      };
-      syncUp(zones, { ...mapData, shapes: [...mapData.shapes, stage] });
-      setSelectedTool('SELECT');
-      return;
-    }
-
-    if (!activeZoneId) {
-      alert('Crea o selecciona primero una Localidad en el panel izquierdo.');
-      return;
-    }
-
-    if (selectedTool === 'ROW_BLOCK') {
-      const newSeats: MapSeatNode[] = [];
-      const startCode = genStartRow.toUpperCase().charCodeAt(0) || 65;
-
-      for (let r = 0; r < genRows; r++) {
-        const rowName = String.fromCharCode(startCode + r);
-        for (let c = 0; c < genCols; c++) {
-          const offsetFromCenter = c - (genCols - 1) / 2;
-          const curveOffsetY = Math.pow(offsetFromCenter, 2) * (genCurve * 0.4);
-          newSeats.push({
-            id: `seat_${Date.now()}_${r}_${c}`,
-            zone_id: activeZoneId,
-            seat_type: 'SEAT',
-            row_label: rowName,
-            seat_label: `${c + 1}`,
-            pos_x: Math.round(clickX + c * 28),
-            pos_y: Math.round(clickY + r * 28 + curveOffsetY),
-            status: 'AVAILABLE'
+  // Agrupar mesas para dibujar su tablero central (redondo o rectangular) debajo de las sillas
+  const tableCenters = React.useMemo(() => {
+    const groups = new Map<string, { seats: StudioSeat[]; shape: 'ROUND' | 'RECT'; label: string; color: string }>();
+    for (const s of localMap.seats) {
+      if (s.seat_type === 'TABLE_SEAT' && s.table_group) {
+        const z = localZones.find((zn) => zn.id === s.zone_id);
+        const existing = groups.get(s.table_group);
+        if (existing) {
+          existing.seats.push(s);
+        } else {
+          groups.set(s.table_group, {
+            seats: [s],
+            shape: s.table_shape || 'ROUND',
+            label: s.row_label || 'Mesa',
+            color: z?.color || '#0071E3'
           });
         }
       }
-      const nextMap = { ...mapData, seats: [...mapData.seats, ...newSeats] };
-      recalculateZoneCapacities(zones, nextMap);
-      setSelectedTool('SELECT');
     }
-
-    if (selectedTool === 'TABLE') {
-      const radius = 38;
-      const newSeats: MapSeatNode[] = [];
-      for (let i = 0; i < tableSeatsCount; i++) {
-        const angle = (2 * Math.PI * i) / tableSeatsCount;
-        newSeats.push({
-          id: `tbl_${Date.now()}_${i}`,
-          zone_id: activeZoneId,
-          seat_type: 'TABLE_SEAT',
-          table_group: tableLabel,
-          row_label: tableLabel,
-          seat_label: `S${i + 1}`,
-          pos_x: Math.round(clickX + radius * Math.cos(angle)),
-          pos_y: Math.round(clickY + radius * Math.sin(angle)),
-          status: 'AVAILABLE'
-        });
-      }
-      const tableCircle: MapShapeDecoration = {
-        id: `tshape_${Date.now()}`,
-        type: 'CIRCLE',
-        label: tableLabel,
-        x: clickX - 24,
-        y: clickY - 24,
-        width: 48,
-        height: 48,
-        color: '#334155'
-      };
-      const nextMap = {
-        ...mapData,
-        shapes: [...mapData.shapes, tableCircle],
-        seats: [...mapData.seats, ...newSeats]
-      };
-      recalculateZoneCapacities(zones, nextMap);
-      setSelectedTool('SELECT');
-    }
-
-    if (selectedTool === 'GA_ZONE') {
-      const zoneObj = zones.find((z) => z.id === activeZoneId);
-      const gaShape: MapShapeDecoration = {
-        id: `ga_${Date.now()}`,
-        type: 'GENERAL_ZONE',
-        label: `${zoneObj?.name || 'ZONA GENERAL'} (${zoneObj?.total_capacity || 100} cupos)`,
-        zone_id: activeZoneId,
-        x: clickX - 120,
-        y: clickY - 70,
-        width: 240,
-        height: 140,
-        color: zoneObj?.color || '#10B981'
-      };
-      syncUp(zones, { ...mapData, shapes: [...mapData.shapes, gaShape] });
-      setSelectedTool('SELECT');
-    }
-  };
-
-  // Doble clic sobre asiento en el editor: alternar entre Disponible y Bloqueado (Cortesía/Producción)
-  const toggleSeatAdminBlock = (seatId: string) => {
-    const nextSeats = mapData.seats.map((s) => {
-      if (s.id !== seatId || s.status === 'SOLD' || s.status === 'RESERVED') return s;
-      return { ...s, status: s.status === 'BLOCKED' ? 'AVAILABLE' : ('BLOCKED' as const) };
+    return Array.from(groups.entries()).map(([groupKey, info]) => {
+      const avgX = info.seats.reduce((acc, s) => acc + s.pos_x, 0) / info.seats.length;
+      const avgY = info.seats.reduce((acc, s) => acc + s.pos_y, 0) / info.seats.length;
+      return { groupKey, avgX, avgY, ...info };
     });
-    syncUp(zones, { ...mapData, seats: nextSeats });
-  };
-
-  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (!draggingId || !dragType || !svgRef.current) return;
-    const rect = svgRef.current.getBoundingClientRect();
-    const x = Math.round((e.clientX - rect.left) / zoom);
-    const y = Math.round((e.clientY - rect.top) / zoom);
-
-    if (dragType === 'SEAT') {
-      setMapData({
-        ...mapData,
-        seats: mapData.seats.map((s) => (s.id === draggingId ? { ...s, pos_x: x, pos_y: y } : s))
-      });
-    } else if (dragType === 'SHAPE') {
-      setMapData({
-        ...mapData,
-        shapes: mapData.shapes.map((sh) =>
-          sh.id === draggingId ? { ...sh, x: x - sh.width / 2, y: y - sh.height / 2 } : sh
-        )
-      });
-    }
-  };
-
-  const handleMouseUp = () => {
-    if (draggingId) {
-      onChange(zones, mapData);
-      setDraggingId(null);
-      setDragType(null);
-    }
-  };
-
-  const totalEventCapacity = zones.reduce((acc, z) => acc + Number(z.total_capacity || 0), 0);
-  const soldCount = mapData.seats.filter((s) => s.status === 'SOLD').length;
-  const reservedCount = mapData.seats.filter((s) => s.status === 'RESERVED').length;
-  const blockedCount = mapData.seats.filter((s) => s.status === 'BLOCKED').length;
+  }, [localMap.seats, localZones]);
 
   return (
-    <div className="bg-slate-900 text-white rounded-2xl border border-slate-700 overflow-hidden shadow-xl">
-      {/* CABECERA DEL ESTUDIO */}
-      <div className="bg-slate-800 px-5 py-3.5 border-b border-slate-700 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <Layers className="w-5 h-5 text-emerald-400" />
-          <div>
-            <h3 className="font-bold text-sm">Estudio de Mapas, Localidades y Tarifas</h3>
-            <p className="text-xs text-slate-400">
-              Aforo Total: <strong className="text-white">{totalEventCapacity}</strong> · Vendidos:{' '}
-              <strong className="text-rose-400">{soldCount}</strong> · Reservados:{' '}
-              <strong className="text-amber-400">{reservedCount}</strong> · Bloqueados:{' '}
-              <strong className="text-slate-300">{blockedCount}</strong>
-            </p>
-          </div>
+    <div className="bg-white border border-[#d2d2d7] rounded-[24px] p-6 space-y-5 text-[#1d1d1f] shadow-sm">
+      {/* Cabecera de navegación entre Formulario de Localidades y Lienzo Visual */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#d2d2d7] pb-4">
+        <div>
+          <h3 className="text-base font-extrabold text-[#1d1d1f]">
+            Configuración de Localidades y Plano del Recinto
+          </h3>
+          <p className="text-xs text-[#86868b]">
+            1. Define zonas, palcos, mesas y personas · 2. Arrastra y ubica cada bloque en el mapa
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="cursor-pointer bg-slate-700 hover:bg-slate-600 px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition">
-            <Upload className="w-3.5 h-3.5" /> Subir Plano Imagen
-            <input type="file" accept="image/*" onChange={handleBackgroundUpload} className="hidden" />
-          </label>
-
+        <div className="flex items-center gap-2 text-xs">
           <button
             type="button"
-            onClick={() => setShowLibraryModal(true)}
-            className="bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition"
+            onClick={() => setStep('WIZARD')}
+            className={`px-3.5 py-2 rounded-xl font-bold flex items-center gap-1.5 transition ${
+              step === 'WIZARD' ? 'bg-[#0071e3] text-white' : 'bg-[#f5f5f7] text-[#1d1d1f]'
+            }`}
           >
-            <FolderOpen className="w-3.5 h-3.5" /> Biblioteca de Mapas ({templates.length})
+            <Layers className="w-4 h-4" /> 1. Formulario de Zonas ({drafts.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setStep('CANVAS')}
+            className={`px-3.5 py-2 rounded-xl font-bold flex items-center gap-1.5 transition ${
+              step === 'CANVAS' ? 'bg-[#0071e3] text-white' : 'bg-[#f5f5f7] text-[#1d1d1f]'
+            }`}
+          >
+            <Move className="w-4 h-4" /> 2. Ubicar en el Mapa ({localMap.seats.length} plazas)
           </button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[700px]">
-        {/* COLUMNA IZQUIERDA: LOCALIDADES + CALCULADORA FISCAL + HERRAMIENTAS */}
-        <div className="lg:col-span-4 bg-slate-900 border-r border-slate-700 p-4 space-y-5 overflow-y-auto max-h-[780px]">
-          <div>
-            <div className="flex items-center justify-between mb-2.5">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                <Calculator className="w-3.5 h-3.5 text-emerald-400" /> 1. Localidades y Desglose PVP
-              </span>
-              <button
-                type="button"
-                onClick={handleAddZone}
-                className="bg-emerald-600 hover:bg-emerald-500 text-xs px-2.5 py-1 rounded-md font-semibold flex items-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" /> Añadir
-              </button>
-            </div>
+      {/* PASO 1: FORMULARIO GUIADO DE ZONAS, PALCOS, MESAS Y PERSONAS */}
+      {step === 'WIZARD' && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-bold text-[#1d1d1f]">
+              ¿Cuántas localidades o zonas tendrá tu evento? ({drafts.length} configuradas)
+            </p>
+            <button
+              type="button"
+              onClick={addDraftZone}
+              className="bg-[#f5f5f7] hover:bg-slate-200 border border-[#d2d2d7] text-[#1d1d1f] text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5"
+            >
+              <Plus className="w-4 h-4 text-[#0071e3]" /> Añadir Otra Zona
+            </button>
+          </div>
 
-            <div className="space-y-3">
-              {zones.map((z) => {
-                const isSelected = z.id === activeZoneId;
-                const feeAmount = Number(
-                  (Number(z.base_price) * (Number(z.service_fee_percent) / 100) + Number(z.service_fee_fixed)).toFixed(2)
-                );
-                const taxAmount = Number(
-                  ((Number(z.base_price) + feeAmount) * (Number(z.tax_percent) / 100)).toFixed(2)
-                );
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {drafts.map((d, index) => {
+              const totalPeople = d.structure === 'GENERAL_AREA'
+                ? d.unitCount
+                : d.unitCount * d.seatsPerUnit;
 
-                return (
-                  <div
-                    key={z.id}
-                    onClick={() => setActiveZoneId(z.id)}
-                    className={`p-3 rounded-xl border transition cursor-pointer ${
-                      isSelected ? 'bg-slate-800 border-emerald-500' : 'bg-slate-950/60 border-slate-800'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 mb-2">
+              return (
+                <div
+                  key={d.id}
+                  className="bg-[#fbfbfd] border border-[#d2d2d7] rounded-2xl p-4 space-y-3 text-xs relative"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
                       <input
                         type="color"
-                        value={z.color}
-                        onChange={(e) => updateZoneField(z.id, 'color', e.target.value)}
-                        className="w-6 h-6 rounded cursor-pointer bg-transparent border-0"
+                        value={d.color}
+                        onChange={(e) => updateDraft(d.id, { color: e.target.value })}
+                        className="w-7 h-7 rounded-lg cursor-pointer border-0"
                       />
-                      <input
-                        type="text"
-                        value={z.name}
-                        onChange={(e) => updateZoneField(z.id, 'name', e.target.value)}
-                        className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-bold flex-1"
-                      />
-                      <select
-                        value={z.zone_type}
-                        onChange={(e) => updateZoneField(z.id, 'zone_type', e.target.value as ZoneType)}
-                        className="bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-[11px]"
-                      >
-                        <option value="SEATED">Sillas</option>
-                        <option value="TABLE">Mesa/Palco</option>
-                        <option value="GENERAL_ADMISSION">General</option>
-                      </select>
+                      <span className="font-extrabold text-[#0071e3]">ZONA {index + 1}</span>
+                    </div>
+                    {drafts.length > 1 && (
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteZone(z.id);
-                        }}
-                        className="text-slate-500 hover:text-rose-400 p-1"
-                        title="Eliminar localidad"
+                        onClick={() => removeDraft(d.id)}
+                        className="text-rose-600 hover:bg-rose-50 p-1.5 rounded-lg"
+                        title="Eliminar zona"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-4 h-4" />
                       </button>
-                    </div>
-
-                    {/* Desglose Económico: Base + Comisión % + Comisión Fija + IVA */}
-                    <div className="grid grid-cols-4 gap-1.5 text-[11px] mb-2">
-                      <div>
-                        <label className="text-slate-400 block">Neto ({symbol})</label>
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={z.base_price}
-                          onChange={(e) => updateZoneField(z.id, 'base_price', Number(e.target.value))}
-                          className="w-full bg-slate-950 border border-slate-700 rounded px-1.5 py-1"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-slate-400 block">Com. %</label>
-                        <input
-                          type="number"
-                          step="0.1"
-                          value={z.service_fee_percent}
-                          onChange={(e) => updateZoneField(z.id, 'service_fee_percent', Number(e.target.value))}
-                          className="w-full bg-slate-950 border border-slate-700 rounded px-1.5 py-1"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-slate-400 block">Com. Fija</label>
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={z.service_fee_fixed}
-                          onChange={(e) => updateZoneField(z.id, 'service_fee_fixed', Number(e.target.value))}
-                          className="w-full bg-slate-950 border border-slate-700 rounded px-1.5 py-1"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-slate-400 block">IVA %</label>
-                        <input
-                          type="number"
-                          step="0.1"
-                          value={z.tax_percent}
-                          onChange={(e) => updateZoneField(z.id, 'tax_percent', Number(e.target.value))}
-                          className="w-full bg-slate-950 border border-slate-700 rounded px-1.5 py-1"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Resumen Contable y Precio Final al Cliente */}
-                    <div className="bg-slate-950 px-2.5 py-2 rounded-lg text-[11px] space-y-1 border border-slate-800">
-                      <div className="flex justify-between text-slate-400">
-                        <span>Gestión: {symbol}{feeAmount} · IVA: {symbol}{taxAmount}</span>
-                        <span>Aforo: <strong className="text-white">{z.total_capacity}</strong></span>
-                      </div>
-                      <div className="flex items-center justify-between pt-1 border-t border-slate-800 text-xs">
-                        <span className="text-slate-300 font-medium">PVP Final Todo Incluido:</span>
-                        <span className="font-extrabold text-emerald-400">
-                          {symbol} {z.final_public_price.toLocaleString()}
-                        </span>
-                      </div>
-                    </div>
-
-                    {z.zone_type === 'GENERAL_ADMISSION' && (
-                      <div className="mt-2 flex items-center justify-between text-xs">
-                        <span className="text-slate-400">Cupo Total Zona General:</span>
-                        <input
-                          type="number"
-                          value={z.total_capacity}
-                          onChange={(e) => updateZoneField(z.id, 'total_capacity', Number(e.target.value))}
-                          className="w-24 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-right font-bold"
-                        />
-                      </div>
-                    )}
-
-                    {z.zone_type === 'TABLE' && (
-                      <label className="mt-2 flex items-center gap-2 text-xs text-slate-300">
-                        <input
-                          type="checkbox"
-                          checked={z.sell_whole_table}
-                          onChange={(e) => updateZoneField(z.id, 'sell_whole_table', e.target.checked)}
-                        />
-                        Vender mesa/palco completo (todos los puestos juntos)
-                      </label>
                     )}
                   </div>
-                );
-              })}
-            </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-[#86868b] font-semibold block mb-1">Nombre de la Localidad *</label>
+                      <input
+                        type="text"
+                        value={d.name}
+                        onChange={(e) => updateDraft(d.id, { name: e.target.value })}
+                        placeholder="Ej: Palcos VIP, Platea..."
+                        className="w-full bg-white border border-[#d2d2d7] rounded-xl px-3 py-2 font-bold"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[#86868b] font-semibold block mb-1">Tipo de Distribución *</label>
+                      <select
+                        value={d.structure}
+                        onChange={(e) => updateDraft(d.id, { structure: e.target.value as StructureKind })}
+                        className="w-full bg-white border border-[#d2d2d7] rounded-xl px-3 py-2 font-bold"
+                      >
+                        <option value="ROUND_TABLES">Palcos / Mesas Redondas</option>
+                        <option value="RECT_TABLES">Mesas Rectangulares</option>
+                        <option value="SEATED_ROWS">Sillas Numeradas por Filas</option>
+                        <option value="GENERAL_AREA">Zona General / De Pie (Sin silla)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5 bg-white p-3 rounded-xl border border-[#d2d2d7]">
+                    {d.structure === 'GENERAL_AREA' ? (
+                      <div className="col-span-2">
+                        <label className="text-[#86868b] font-semibold block mb-1">
+                          Aforo máximo de personas en esta zona:
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={d.unitCount}
+                          onChange={(e) => updateDraft(d.id, { unitCount: Number(e.target.value) })}
+                          className="w-full bg-[#f5f5f7] border border-[#d2d2d7] rounded-xl px-3 py-2 font-extrabold"
+                        />
+                      </div>
+                    ) : (
+                      <>
+                        <div>
+                          <label className="text-[#86868b] font-semibold block mb-1">
+                            {d.structure === 'SEATED_ROWS' ? '¿Cuántas filas?' : '¿Cuántos palcos / mesas?'}
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={40}
+                            value={d.unitCount}
+                            onChange={(e) => updateDraft(d.id, { unitCount: Number(e.target.value) })}
+                            className="w-full bg-[#f5f5f7] border border-[#d2d2d7] rounded-xl px-3 py-2 font-extrabold"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[#86868b] font-semibold block mb-1">
+                            {d.structure === 'SEATED_ROWS' ? 'Sillas por cada fila:' : 'Personas por mesa:'}
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={50}
+                            value={d.seatsPerUnit}
+                            onChange={(e) => updateDraft(d.id, { seatsPerUnit: Number(e.target.value) })}
+                            className="w-full bg-[#f5f5f7] border border-[#d2d2d7] rounded-xl px-3 py-2 font-extrabold"
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="text-[#86868b] font-semibold block mb-1">Precio Base (€)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={d.basePrice}
+                        onChange={(e) => updateDraft(d.id, { basePrice: Number(e.target.value) })}
+                        className="w-full bg-white border border-[#d2d2d7] rounded-xl px-2.5 py-1.5 font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[#86868b] font-semibold block mb-1">Gestión (%)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.1"
+                        value={d.feePercent}
+                        onChange={(e) => updateDraft(d.id, { feePercent: Number(e.target.value) })}
+                        className="w-full bg-white border border-[#d2d2d7] rounded-xl px-2.5 py-1.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[#86868b] font-semibold block mb-1">IVA (%)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.1"
+                        value={d.taxPercent}
+                        onChange={(e) => updateDraft(d.id, { taxPercent: Number(e.target.value) })}
+                        className="w-full bg-white border border-[#d2d2d7] rounded-xl px-2.5 py-1.5"
+                      />
+                    </div>
+                  </div>
+
+                  {(d.structure === 'ROUND_TABLES' || d.structure === 'RECT_TABLES') && (
+                    <label className="flex items-center gap-2 text-[#1d1d1f] font-medium cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={d.sellWholeTable}
+                        onChange={(e) => updateDraft(d.id, { sellWholeTable: e.target.checked })}
+                      />
+                      Vender palco/mesa completa ({d.seatsPerUnit} entradas juntas)
+                    </label>
+                  )}
+
+                  <div className="pt-2 border-t border-[#d2d2d7] flex items-center justify-between text-[11px] font-bold">
+                    <span className="text-[#86868b]">Aforo total de esta zona:</span>
+                    <span className="text-[#0071e3]">{totalPeople} plazas</span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
-          {/* 2. FORMAS PREDISEÑADAS */}
-          <div className="border-t border-slate-800 pt-4 space-y-3">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-400 block">
-              2. Insertar Formas en el Plano (Clic en el mapa)
-            </span>
-
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <button
-                type="button"
-                onClick={() => setSelectedTool('STAGE')}
-                className={`p-2 rounded-lg border flex items-center gap-2 ${
-                  selectedTool === 'STAGE' ? 'bg-emerald-600 border-emerald-400' : 'bg-slate-800 border-slate-700'
-                }`}
-              >
-                <Square className="w-4 h-4" /> Escenario
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedTool('ROW_BLOCK')}
-                className={`p-2 rounded-lg border flex items-center gap-2 ${
-                  selectedTool === 'ROW_BLOCK' ? 'bg-emerald-600 border-emerald-400' : 'bg-slate-800 border-slate-700'
-                }`}
-              >
-                <Grid className="w-4 h-4" /> Bloque Sillas
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedTool('TABLE')}
-                className={`p-2 rounded-lg border flex items-center gap-2 ${
-                  selectedTool === 'TABLE' ? 'bg-emerald-600 border-emerald-400' : 'bg-slate-800 border-slate-700'
-                }`}
-              >
-                <CircleDot className="w-4 h-4" /> Mesa / Palco
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedTool('GA_ZONE')}
-                className={`p-2 rounded-lg border flex items-center gap-2 ${
-                  selectedTool === 'GA_ZONE' ? 'bg-emerald-600 border-emerald-400' : 'bg-slate-800 border-slate-700'
-                }`}
-              >
-                <Users className="w-4 h-4" /> Zona General
-              </button>
-            </div>
-
-            {selectedTool === 'ROW_BLOCK' && (
-              <div className="bg-slate-800 p-3 rounded-xl space-y-2 text-xs">
-                <p className="font-semibold text-emerald-400">Parámetros del Bloque de Sillas:</p>
-                <div className="grid grid-cols-3 gap-2">
-                  <div>
-                    <label className="text-slate-400">Filas</label>
-                    <input type="number" value={genRows} onChange={(e) => setGenRows(Number(e.target.value))} className="w-full bg-slate-950 rounded px-2 py-1" />
-                  </div>
-                  <div>
-                    <label className="text-slate-400">Sillas/Fila</label>
-                    <input type="number" value={genCols} onChange={(e) => setGenCols(Number(e.target.value))} className="w-full bg-slate-950 rounded px-2 py-1" />
-                  </div>
-                  <div>
-                    <label className="text-slate-400">Fila Inicial</label>
-                    <input type="text" maxLength={2} value={genStartRow} onChange={(e) => setGenStartRow(e.target.value)} className="w-full bg-slate-950 rounded px-2 py-1" />
-                  </div>
-                </div>
-                <div>
-                  <label className="text-slate-400">Curvatura Teatro ({genCurve})</label>
-                  <input type="range" min="0" max="10" value={genCurve} onChange={(e) => setGenCurve(Number(e.target.value))} className="w-full" />
-                </div>
-              </div>
-            )}
-
-            {selectedTool === 'TABLE' && (
-              <div className="bg-slate-800 p-3 rounded-xl space-y-2 text-xs">
-                <p className="font-semibold text-emerald-400">Parámetros de Mesa / Palco:</p>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-slate-400">Etiqueta Mesa</label>
-                    <input type="text" value={tableLabel} onChange={(e) => setTableLabel(e.target.value)} className="w-full bg-slate-950 rounded px-2 py-1" />
-                  </div>
-                  <div>
-                    <label className="text-slate-400">Puestos</label>
-                    <input type="number" value={tableSeatsCount} onChange={(e) => setTableSeatsCount(Number(e.target.value))} className="w-full bg-slate-950 rounded px-2 py-1" />
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {mapData.backgroundImage && (
-              <div className="text-xs">
-                <label className="text-slate-400">Opacidad Plano Recinto ({Math.round(mapData.backgroundOpacity * 100)}%)</label>
-                <input
-                  type="range"
-                  min="0.1"
-                  max="1"
-                  step="0.05"
-                  value={mapData.backgroundOpacity}
-                  onChange={(e) => syncUp(zones, { ...mapData, backgroundOpacity: Number(e.target.value) })}
-                  className="w-full"
-                />
-              </div>
-            )}
+          <div className="flex justify-end pt-2">
+            <button
+              type="button"
+              onClick={buildMapFromWizard}
+              className="bg-[#0071e3] hover:bg-blue-600 text-white font-extrabold px-6 py-3 rounded-2xl text-xs shadow-lg flex items-center gap-2 transition"
+            >
+              <span>Generar Localidades y Ubicar en el Mapa</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
           </div>
         </div>
+      )}
 
-        {/* LIENZO INTERACTIVO */}
-        <div className="lg:col-span-8 bg-slate-950 relative flex flex-col">
-          <div className="px-4 py-2 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-emerald-500 inline-block" /> Disponible</span>
-              <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-amber-500 inline-block" /> Reservado</span>
-              <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-rose-600 inline-block" /> Vendido</span>
-              <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-slate-500 inline-block" /> Bloqueado (Doble clic)</span>
+      {/* PASO 2: LIENZO CON ARRASTRE FLUIDO DE PALCOS, FILAS Y ZONAS */}
+      {step === 'CANVAS' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-[#f5f5f7] p-3 rounded-2xl border border-[#d2d2d7] text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setStep('WIZARD')}
+                className="bg-white border border-[#d2d2d7] px-3 py-1.5 rounded-xl font-bold flex items-center gap-1"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> Editar Zonas / Cantidades
+              </button>
+
+              <label className="bg-white border border-[#d2d2d7] px-3 py-1.5 rounded-xl font-bold flex items-center gap-1 cursor-pointer">
+                <ImageIcon className="w-3.5 h-3.5 text-[#0071e3]" /> Subir Plano de Fondo
+                <input type="file" accept="image/*" onChange={handleBackgroundUpload} className="hidden" />
+              </label>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <button type="button" onClick={() => setZoom((z) => Math.max(0.4, z - 0.1))} className="p-1.5 bg-slate-800 rounded hover:bg-slate-700"><ZoomOut className="w-3.5 h-3.5" /></button>
-              <span className="w-12 text-center font-mono">{Math.round(zoom * 100)}%</span>
-              <button type="button" onClick={() => setZoom((z) => Math.min(1.8, z + 0.1))} className="p-1.5 bg-slate-800 rounded hover:bg-slate-700"><ZoomIn className="w-3.5 h-3.5" /></button>
-              <button type="button" onClick={() => setZoom(0.85)} className="p-1.5 bg-slate-800 rounded hover:bg-slate-700"><RotateCcw className="w-3.5 h-3.5" /></button>
-            </div>
+            <span className="text-[#86868b] font-semibold">
+              Arrastra cualquier palco, mesa, fila o el escenario con el ratón para colocarlo
+            </span>
           </div>
 
-          <div className="flex-1 overflow-auto p-4 flex items-center justify-center">
+          <div className="border border-[#d2d2d7] rounded-2xl overflow-hidden bg-[#fbfbfd]">
             <svg
               ref={svgRef}
-              width={mapData.canvasWidth * zoom}
-              height={mapData.canvasHeight * zoom}
-              viewBox={`0 0 ${mapData.canvasWidth} ${mapData.canvasHeight}`}
-              onClick={handleCanvasClick}
-              onMouseMove={handleMouseMove}
-              onMouseUp={handleMouseUp}
-              className="bg-slate-900 border border-slate-800 rounded-xl shadow-inner cursor-crosshair select-none"
+              viewBox={`0 0 ${localMap.width || 1000} ${localMap.height || 650}`}
+              className="w-full h-[520px] touch-none select-none"
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
             >
-              {mapData.backgroundImage && (
+              {/* Cuadrícula guía sutil estilo estudio */}
+              <defs>
+                <pattern id="appleGrid" width="40" height="40" patternUnits="userSpaceOnUse">
+                  <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#e5e5ea" strokeWidth="1" />
+                </pattern>
+              </defs>
+              <rect width="100%" height="100%" fill="url(#appleGrid)" />
+
+              {localMap.backgroundImage && (
                 <image
-                  href={mapData.backgroundImage}
-                  x={0}
-                  y={0}
-                  width={mapData.canvasWidth}
-                  height={mapData.canvasHeight}
-                  opacity={mapData.backgroundOpacity}
-                  preserveAspectRatio="xMidYMid meet"
+                  href={localMap.backgroundImage}
+                  x="0"
+                  y="0"
+                  width={localMap.width || 1000}
+                  height={localMap.height || 650}
+                  opacity="0.35"
                 />
               )}
 
-              {mapData.shapes.map((sh) => (
+              {/* Escenario y Zonas Generales */}
+              {localMap.shapes.map((sh) => (
                 <g
                   key={sh.id}
-                  onMouseDown={(e) => {
-                    e.stopPropagation();
-                    setDraggingId(sh.id);
-                    setDragType('SHAPE');
-                  }}
-                  className="cursor-move"
+                  onPointerDown={(e) => handlePointerDown(e, 'SHAPE', sh.id)}
+                  className="cursor-grab active:cursor-grabbing"
                 >
-                  {sh.type === 'CIRCLE' ? (
-                    <circle
-                      cx={sh.x + sh.width / 2}
-                      cy={sh.y + sh.height / 2}
-                      r={sh.width / 2}
-                      fill={sh.color}
-                      stroke="#94A3B8"
-                      strokeWidth={2}
-                    />
-                  ) : (
-                    <rect
-                      x={sh.x}
-                      y={sh.y}
-                      width={sh.width}
-                      height={sh.height}
-                      rx={10}
-                      fill={sh.color}
-                      fillOpacity={sh.type === 'GENERAL_ZONE' ? 0.35 : 0.9}
-                      stroke={sh.color}
-                      strokeWidth={2}
-                    />
-                  )}
+                  <rect
+                    x={sh.x}
+                    y={sh.y}
+                    width={sh.width}
+                    height={sh.height}
+                    rx={16}
+                    fill={sh.color}
+                    fillOpacity={sh.type === 'STAGE' ? 0.94 : 0.18}
+                    stroke={sh.color}
+                    strokeWidth={2}
+                  />
                   <text
                     x={sh.x + sh.width / 2}
-                    y={sh.y + sh.height / 2}
+                    y={sh.y + sh.height / 2 + 4}
                     textAnchor="middle"
-                    dominantBaseline="middle"
-                    fill="#FFFFFF"
-                    fontSize={12}
+                    fill={sh.type === 'STAGE' ? '#FFFFFF' : '#1d1d1f'}
+                    fontSize="13"
                     fontWeight="bold"
                   >
                     {sh.label}
@@ -687,134 +756,88 @@ export const SeatMapStudio: React.FC<SeatMapStudioProps> = ({
                 </g>
               ))}
 
-              {mapData.seats.map((seat) => {
-                const zone = zones.find((z) => z.id === seat.zone_id);
-                let fill = zone?.color || '#10B981';
-                if (seat.status === 'SOLD') fill = '#E11D48';
-                if (seat.status === 'RESERVED') fill = '#F59E0B';
-                if (seat.status === 'BLOCKED') fill = '#64748B';
+              {/* Tableros centrales de Palcos Redondos y Mesas Rectangulares */}
+              {tableCenters.map((tbl) => (
+                <g
+                  key={tbl.groupKey}
+                  onPointerDown={(e) => handlePointerDown(e, 'GROUP', tbl.groupKey)}
+                  className="cursor-grab active:cursor-grabbing"
+                >
+                  {tbl.shape === 'ROUND' ? (
+                    <circle
+                      cx={tbl.avgX}
+                      cy={tbl.avgY}
+                      r={24}
+                      fill="#FFFFFF"
+                      stroke={tbl.color}
+                      strokeWidth={2.5}
+                    />
+                  ) : (
+                    <rect
+                      x={tbl.avgX - 52}
+                      y={tbl.avgY - 12}
+                      width={104}
+                      height={24}
+                      rx={8}
+                      fill="#FFFFFF"
+                      stroke={tbl.color}
+                      strokeWidth={2.5}
+                    />
+                  )}
+                  <text
+                    x={tbl.avgX}
+                    y={tbl.avgY + 3}
+                    textAnchor="middle"
+                    fill="#1d1d1f"
+                    fontSize="8.5"
+                    fontWeight="bold"
+                  >
+                    {tbl.label.slice(0, 14)}
+                  </text>
+                </g>
+              ))}
 
+              {/* Sillas individuales (arrastrables por grupo o individualmente con Alt) */}
+              {localMap.seats.map((seat) => {
+                const z = localZones.find((item) => item.id === seat.zone_id);
                 return (
                   <g
                     key={seat.id}
-                    onMouseDown={(e) => {
-                      e.stopPropagation();
-                      setDraggingId(seat.id);
-                      setDragType('SEAT');
-                    }}
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      toggleSeatAdminBlock(seat.id);
-                    }}
-                    className="cursor-pointer"
+                    onPointerDown={(e) =>
+                      handlePointerDown(
+                        e,
+                        !e.altKey && seat.table_group ? 'GROUP' : 'SEAT',
+                        !e.altKey && seat.table_group ? seat.table_group : seat.id
+                      )
+                    }
+                    className="cursor-grab active:cursor-grabbing"
                   >
-                    <circle cx={seat.pos_x} cy={seat.pos_y} r={10} fill={fill} stroke="#0F172A" strokeWidth={1.5} />
+                    <circle
+                      cx={seat.pos_x}
+                      cy={seat.pos_y}
+                      r={11.5}
+                      fill={z?.color || '#0071E3'}
+                      stroke="#FFFFFF"
+                      strokeWidth={2}
+                    />
                     <text
                       x={seat.pos_x}
-                      y={seat.pos_y + 3}
+                      y={seat.pos_y + 3.5}
                       textAnchor="middle"
                       fill="#FFFFFF"
-                      fontSize={8}
+                      fontSize="7.5"
                       fontWeight="bold"
                     >
-                      {seat.seat_label}
+                      {seat.seat_label.split(' ').pop()?.split('-').pop()?.slice(-2)}
                     </text>
                   </g>
                 );
               })}
             </svg>
           </div>
-        </div>
-      </div>
-
-      {/* MODAL BIBLIOTECA DE MAPAS */}
-      {showLibraryModal && (
-        <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-6 space-y-5">
-            <h4 className="text-lg font-bold">Biblioteca de Mapas de Recintos</h4>
-
-            <div className="bg-slate-800 p-4 rounded-xl space-y-3">
-              <p className="text-xs font-semibold text-emerald-400 uppercase">Guardar plano actual en biblioteca</p>
-              <div className="grid grid-cols-3 gap-2">
-                <input
-                  type="text"
-                  placeholder="Nombre Recinto"
-                  value={templateName}
-                  onChange={(e) => setTemplateName(e.target.value)}
-                  className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs"
-                />
-                <input
-                  type="text"
-                  placeholder="Ciudad"
-                  value={templateCity}
-                  onChange={(e) => setTemplateCity(e.target.value)}
-                  className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs"
-                />
-                <input
-                  type="text"
-                  placeholder="País"
-                  value={templateCountry}
-                  onChange={(e) => setTemplateCountry(e.target.value)}
-                  className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!templateName.trim()) return;
-                  await onSaveToLibrary(
-                    { name: templateName, city: templateCity, country: templateCountry },
-                    mapData,
-                    totalEventCapacity
-                  );
-                  setShowLibraryModal(false);
-                }}
-                className="w-full bg-emerald-600 hover:bg-emerald-500 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2"
-              >
-                <Save className="w-4 h-4" /> Guardar Plantilla Reutilizable
-              </button>
-            </div>
-
-            <div className="space-y-2 max-h-60 overflow-y-auto">
-              <p className="text-xs font-semibold text-slate-400 uppercase">
-                Clonar plantilla existente (Copia independiente para este evento)
-              </p>
-              {templates.length === 0 && (
-                <p className="text-xs text-slate-500 py-3 text-center">Aún no hay plantillas guardadas.</p>
-              )}
-              {templates.map((tpl) => (
-                <div
-                  key={tpl.id}
-                  className="flex items-center justify-between bg-slate-800/70 p-3 rounded-xl border border-slate-700"
-                >
-                  <div>
-                    <p className="text-sm font-bold">{tpl.name}</p>
-                    <p className="text-xs text-slate-400">
-                      {tpl.city}, {tpl.country} · {tpl.total_capacity} localidades
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await onLoadTemplate(tpl.id);
-                      setShowLibraryModal(false);
-                    }}
-                    className="bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 rounded-lg text-xs font-semibold"
-                  >
-                    Clonar al Evento
-                  </button>
-                </div>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setShowLibraryModal(false)}
-              className="w-full bg-slate-800 hover:bg-slate-700 py-2 rounded-lg text-xs font-semibold"
-            >
-              Cerrar
-            </button>
-          </div>
+          <p className="text-[11px] text-[#86868b]">
+            Consejo: Arrastra cualquier silla para mover todo su palco o fila completa; mantén pulsada la tecla <strong>Alt / Option</strong> si deseas mover una silla suelta.
+          </p>
         </div>
       )}
     </div>
