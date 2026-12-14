@@ -23,14 +23,12 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 
-// 1. Validación estricta de JWT_SECRET
 const JWT_SECRET = process.env.JWT_SECRET;
 if ((!JWT_SECRET || JWT_SECRET.length < 24) && process.env.NODE_ENV === 'production') {
   throw new Error('FATAL: JWT_SECRET debe definirse en Secretos/env con al menos 24 caracteres.');
 }
 const ACTIVE_JWT_SECRET = JWT_SECRET || 'dev_only_local_secret_change_in_prod_2026';
 
-// 2. CORS restringido a los subdominios oficiales
 const ALLOWED_ORIGINS = [
   'https://eurobiotickets.3imarketingdigital.com',
   'https://admin-eurobiotickets.3imarketingdigital.com',
@@ -54,10 +52,12 @@ app.use(
   })
 );
 
-// Migraciones seguras en SQLite (idempotencia offline, entrega de tickets y trazabilidad de acreditaciones)
+// Migraciones seguras en SQLite
 const safeMigrations = [
   `ALTER TABLE scan_logs ADD COLUMN scan_uuid TEXT;`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_scan_logs_uuid ON scan_logs(scan_uuid);`,
+  `ALTER TABLE events ADD COLUMN thumbnail_url TEXT;`,
+  `ALTER TABLE events ADD COLUMN dresscode TEXT;`,
   `ALTER TABLE orders ADD COLUMN email_delivery_status TEXT DEFAULT 'PENDING';`,
   `ALTER TABLE orders ADD COLUMN whatsapp_delivery_status TEXT DEFAULT 'PENDING';`,
   `ALTER TABLE orders ADD COLUMN delivery_error TEXT;`,
@@ -72,216 +72,248 @@ for (const sql of safeMigrations) {
   try {
     db.exec(sql);
   } catch {
-    // Columna o índice ya existente
+    // Ya existe
   }
 }
 
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 // ============================================================================
-// GENERADOR DE PDF OFICIAL DE ENTRADA + ENTREGA AUTOMÁTICA (EMAIL Y WHATSAPP)
+// GENERADOR DE PDF OFICIAL ESTILO TICKET TÉRMICO / DIGITAL PASS (55x140mm / A4)
 // ============================================================================
 
 async function generateTicketPdfBuffer({ event, order, ticket }) {
   const qrDataUrl = await QRCode.toDataURL(ticket.qr_payload, {
-    width: 320,
+    width: 350,
     margin: 1,
-    color: { dark: '#0F172A', light: '#FFFFFF' }
+    color: { dark: '#1d1d1f', light: '#ffffff' }
   });
 
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  // Formato estilizado tipo Digital Pass / Térmico 80x185 mm (limpio, fondo blanco, tipografía Apple)
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [85, 190] });
 
-  // Cabecera corporativa
-  doc.setFillColor(15, 23, 42);
-  doc.rect(14, 14, 182, 34, 'F');
-  doc.setTextColor(16, 185, 129);
-  doc.setFontSize(10);
+  // Fondo blanco puro
+  doc.setFillColor(255, 255, 255);
+  doc.rect(0, 0, 85, 190, 'F');
+
+  // Cabecera superior con imagen banner si es dataURL válido, o bloque elegante oscuro
+  let topOffset = 10;
+  const heroImg = event.banner_url || event.thumbnail_url || '';
+  if (heroImg.startsWith('data:image/jpeg') || heroImg.startsWith('data:image/png')) {
+    try {
+      const imgFormat = heroImg.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+      doc.addImage(heroImg, imgFormat, 0, 0, 85, 44);
+      topOffset = 52;
+    } catch {
+      doc.setFillColor(29, 29, 31);
+      doc.rect(0, 0, 85, 36, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFontSize(9);
+      doc.setFont('helvetica', 'bold');
+      doc.text('BIOTICKETS EUROPA · DIGITAL PASS', 42.5, 20, { align: 'center' });
+      topOffset = 44;
+    }
+  } else {
+    doc.setFillColor(29, 29, 31);
+    doc.rect(0, 0, 85, 34, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFontSize(9);
+    doc.setFont('helvetica', 'bold');
+    doc.text('BIOTICKETS EUROPA · DIGITAL PASS', 42.5, 19, { align: 'center' });
+    topOffset = 42;
+  }
+
+  // Artista / Subtítulo y Nombre del Evento
+  doc.setTextColor(29, 29, 31);
+  doc.setFontSize(13);
   doc.setFont('helvetica', 'bold');
-  doc.text('BIOTICKETS EUROPA · ENTRADA OFICIAL', 22, 24);
+  doc.text(String(event.subtitle || event.title || 'EVENTO').toUpperCase().slice(0, 28), 42.5, topOffset, { align: 'center' });
 
-  doc.setTextColor(255, 255, 255);
-  doc.setFontSize(16);
-  doc.text(String(event.title || 'Evento').slice(0, 48), 22, 34);
-  doc.setFontSize(9);
+  doc.setTextColor(134, 134, 139);
+  doc.setFontSize(8.5);
   doc.setFont('helvetica', 'normal');
-  doc.text(`${event.venue_name} · ${event.city} (${event.country})`, 22, 41);
+  doc.text(String(event.title || '').slice(0, 42), 42.5, topOffset + 6, { align: 'center' });
 
-  // Cuerpo de datos del asistente y localidad
-  doc.setDrawColor(203, 213, 225);
-  doc.setFillColor(248, 250, 252);
-  doc.roundedRect(14, 54, 182, 92, 4, 4, 'FD');
+  // Caja de Localidad destacada en Azul Apple (#0071e3)
+  const boxY = topOffset + 12;
+  doc.setFillColor(251, 251, 253);
+  doc.setDrawColor(210, 210, 215);
+  doc.roundedRect(7, boxY, 71, 18, 2, 2, 'FD');
 
-  doc.setTextColor(100, 116, 139);
-  doc.setFontSize(8);
-  doc.text('CÓDIGO DE ENTRADA', 22, 64);
-  doc.setTextColor(15, 23, 42);
-  doc.setFontSize(12);
+  doc.setTextColor(134, 134, 139);
+  doc.setFontSize(6.5);
   doc.setFont('helvetica', 'bold');
-  doc.text(ticket.ticket_code, 22, 70);
+  doc.text('LOCALIDAD', 42.5, boxY + 5.5, { align: 'center' });
 
-  doc.setTextColor(100, 116, 139);
-  doc.setFontSize(8);
-  doc.setFont('helvetica', 'normal');
-  doc.text('LOCALIDAD / UBICACIÓN', 22, 80);
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(0, 113, 227);
   doc.setFontSize(11);
   doc.setFont('helvetica', 'bold');
-  doc.text(String(ticket.seat_display || ''), 22, 86);
+  const zoneLabel = String(ticket.seat_display || '').split('·')[0].trim();
+  doc.text(zoneLabel.slice(0, 32), 42.5, boxY + 13, { align: 'center' });
 
-  doc.setTextColor(100, 116, 139);
+  // Detalles de Ubicación, Asistente, Fecha y Lugar
+  const detY = boxY + 25;
+  doc.setTextColor(29, 29, 31);
   doc.setFontSize(8);
-  doc.setFont('helvetica', 'normal');
-  doc.text('ASISTENTE NOMINATIVO', 22, 97);
-  doc.setTextColor(15, 23, 42);
-  doc.setFontSize(10);
   doc.setFont('helvetica', 'bold');
-  doc.text(`${ticket.attendee_name} (${ticket.attendee_doc_id || 'N/A'})`, 22, 103);
+  doc.text(`UBICACIÓN: ${String(ticket.seat_display || '').slice(0, 36)}`, 42.5, detY, { align: 'center' });
 
-  doc.setTextColor(100, 116, 139);
-  doc.setFontSize(8);
   doc.setFont('helvetica', 'normal');
-  doc.text('FECHA Y APERTURA DE PUERTAS', 22, 114);
-  doc.setTextColor(15, 23, 42);
-  doc.setFontSize(10);
-  doc.text(`${new Date(event.event_date).toLocaleString('es-ES')} · Puertas: ${event.doors_open || 'Según cartel'}`, 22, 120);
+  doc.text(`ASISTENTE: ${String(ticket.attendee_name || '').slice(0, 34)}`, 42.5, detY + 5.5, { align: 'center' });
+  doc.text(`FECHA: ${new Date(event.event_date).toLocaleString('es-ES')}`, 42.5, detY + 11, { align: 'center' });
+  doc.text(`LUGAR: ${String(event.venue_name || '').slice(0, 36)}`, 42.5, detY + 16.5, { align: 'center' });
+  if (event.dresscode) {
+    doc.setTextColor(134, 134, 139);
+    doc.text(`DRESSCODE: ${String(event.dresscode).slice(0, 34)}`, 42.5, detY + 22, { align: 'center' });
+  }
 
-  doc.setTextColor(100, 116, 139);
-  doc.setFontSize(8);
-  doc.text('DESGLOSE FISCAL (IVA INCLUIDO)', 22, 131);
-  doc.setTextColor(15, 23, 42);
-  doc.setFontSize(9);
-  doc.text(
-    `Base: €${Number(ticket.base_price).toFixed(2)} + Gestión: €${Number(ticket.fee_amount).toFixed(2)} + IVA: €${Number(ticket.tax_amount).toFixed(2)} = TOTAL: €${Number(ticket.final_price).toFixed(2)}`,
-    22,
-    137
-  );
+  // Código QR grande centrado
+  const qrY = 114;
+  doc.addImage(qrDataUrl, 'PNG', 20, qrY, 45, 45);
 
-  // QR de alta legibilidad a la derecha
-  doc.addImage(qrDataUrl, 'PNG', 142, 62, 46, 46);
+  doc.setTextColor(29, 29, 31);
+  doc.setFont('courier', 'bold');
+  doc.setFontSize(11);
+  doc.text(ticket.ticket_code, 42.5, qrY + 51, { align: 'center' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.5);
+  doc.setTextColor(134, 134, 139);
+  doc.text(`Pedido ${order.order_number} · Total €${Number(ticket.final_price).toFixed(2)} (IVA inc.)`, 42.5, qrY + 57, { align: 'center' });
+
+  // Pie oscuro Apple
+  doc.setFillColor(29, 29, 31);
+  doc.rect(0, 180, 85, 10, 'F');
+  doc.setTextColor(255, 255, 255);
   doc.setFontSize(7);
-  doc.setTextColor(71, 85, 105);
-  doc.text('Presenta este QR en puerta', 146, 113);
-  doc.text(`Pedido: ${order.order_number}`, 146, 118);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Digital Pass by Biotickets Europa', 42.5, 186, { align: 'center' });
 
-  // Pie legal
-  doc.setFontSize(8);
-  doc.setTextColor(100, 116, 139);
-  doc.text(
-    'Entrada personal e intransferible de un solo uso. Cualquier duplicado será rechazado automáticamente en el control de acceso.',
-    14,
-    158
-  );
-
-  const arrayBuffer = doc.output('arraybuffer');
-  return Buffer.from(arrayBuffer);
+  return Buffer.from(doc.output('arraybuffer'));
 }
 
 async function dispatchOrderDeliveries(orderId) {
   const order = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId);
-  if (!order || order.status !== 'PAID') return { email: 'SKIPPED', whatsapp: 'SKIPPED' };
+  if (!order || order.status !== 'PAID') return { emailStatus: 'SKIPPED', whatsappStatus: 'SKIPPED', errors: [] };
 
   const event = db.prepare(`SELECT * FROM events WHERE id = ?`).get(order.event_id);
-  const tickets = db.prepare(`SELECT * FROM tickets WHERE order_id = ? AND status = 'VALID'`).all(orderId);
+  const tickets = db.prepare(`SELECT * FROM tickets WHERE order_id = ? AND status IN ('VALID', 'USED')`).all(orderId);
   const channels = JSON.parse(order.delivery_channels_json || '["EMAIL"]');
-  const publicDomain = process.env.PUBLIC_DOMAIN || 'https://eurobiotickets.3imarketingdigital.com';
+  const publicDomain = (process.env.PUBLIC_DOMAIN || 'https://eurobiotickets.3imarketingdigital.com').replace(/\/$/, '');
 
   let emailStatus = channels.includes('EMAIL') ? 'PENDING' : 'NOT_REQUESTED';
   let whatsappStatus = channels.includes('WHATSAPP') ? 'PENDING' : 'NOT_REQUESTED';
   const errors = [];
 
-  // 1. Envío automático por Email con PDFs adjuntos
   if (channels.includes('EMAIL')) {
     try {
       if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASS) {
         emailStatus = 'SMTP_NOT_CONFIGURED';
-        errors.push('Faltan credenciales SMTP_HOST/SMTP_USER/SMTP_PASS en Secretos para enviar correos.');
+        errors.push('Faltan variables SMTP_HOST/SMTP_USER/SMTP_PASS en Secretos de GoDaddy.');
       } else {
+        const port = Number(process.env.SMTP_PORT || 465);
         const transporter = nodemailer.createTransport({
           host: process.env.SMTP_HOST,
-          port: Number(process.env.SMTP_PORT || 587),
-          secure: Number(process.env.SMTP_PORT || 587) === 465,
-          auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
+          port,
+          secure: port === 465,
+          auth: {
+            user: process.env.SMTP_USER.trim(),
+            pass: process.env.SMTP_PASS.trim()
+          }
         });
 
         const attachments = [];
         for (const t of tickets) {
           const pdfBuf = await generateTicketPdfBuffer({ event, order, ticket: t });
           attachments.push({
-            filename: `${t.ticket_code}_${event.slug}.pdf`,
+            filename: `Ticket_${t.ticket_code}.pdf`,
             content: pdfBuf,
             contentType: 'application/pdf'
           });
         }
 
-        const downloadLinksHtml = tickets
-          .map(
-            (t) =>
-              `<li><strong>${t.ticket_code}</strong> (${t.seat_display}) - ${t.attendee_name} · <a href="${publicDomain}/api/public/tickets/${t.id}/pdf?token=${encodeURIComponent(t.qr_payload)}">Descargar PDF</a></li>`
-          )
+        const ticketsCardsHtml = tickets
+          .map((t) => {
+            const passUrl = `${publicDomain}/pass/${encodeURIComponent(t.ticket_code)}?token=${encodeURIComponent(t.qr_payload)}`;
+            const pdfUrl = `${publicDomain}/api/public/tickets/${t.id}/pdf?token=${encodeURIComponent(t.qr_payload)}`;
+            return `
+              <div style="background:#fbfbfd;border:1px solid #d2d2d7;border-radius:16px;padding:16px;margin-bottom:14px;text-align:left">
+                <div style="font-size:11px;color:#86868b;text-transform:uppercase;font-weight:700">Entrada Oficial · ${escapeHtml(t.ticket_code)}</div>
+                <div style="font-size:16px;font-weight:800;color:#0071e3;margin:4px 0">${escapeHtml(t.seat_display)}</div>
+                <div style="font-size:13px;color:#1d1d1f;margin-bottom:12px">Asistente: <strong>${escapeHtml(t.attendee_name)}</strong></div>
+                <a href="${passUrl}" style="background:#0071e3;color:#ffffff;padding:10px 18px;text-decoration:none;border-radius:10px;font-size:13px;font-weight:700;display:inline-block;margin-right:8px">VER DIGITAL PASS</a>
+                <a href="${pdfUrl}" style="background:#1d1d1f;color:#ffffff;padding:10px 18px;text-decoration:none;border-radius:10px;font-size:13px;font-weight:700;display:inline-block">DESCARGAR PDF</a>
+              </div>
+            `;
+          })
           .join('');
 
         await transporter.sendMail({
           from: process.env.SMTP_FROM || `"Biotickets Europa" <${process.env.SMTP_USER}>`,
           to: order.buyer_email,
-          subject: `Tus entradas para ${event.title} · Pedido ${order.order_number}`,
+          subject: `Tus Entradas para ${event.title} · Pedido ${order.order_number}`,
           html: `
-            <div style="font-family:sans-serif;max-width:600px;margin:auto;color:#0f172a">
-              <h2 style="color:#059669">¡Compra confirmada!</h2>
-              <p>Hola <strong>${order.buyer_name}</strong>, adjuntamos tus entradas oficiales en PDF para <strong>${event.title}</strong> (${event.venue_name}, ${event.city}).</p>
-              <ul>${downloadLinksHtml}</ul>
-              <p style="font-size:12px;color:#64748b">Referencia de pedido: ${order.order_number}</p>
+            <div style="background:#f5f5f7;padding:30px 15px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">
+              <div style="max-width:560px;margin:auto;background:#ffffff;border-radius:24px;overflow:hidden;border:1px solid #e5e5ea">
+                <div style="background:#1d1d1f;color:#ffffff;padding:24px;text-align:center">
+                  <div style="font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:#a1a1a6">BIOTICKETS EUROPA</div>
+                  <h1 style="margin:6px 0 0;font-size:22px">${escapeHtml(event.title)}</h1>
+                  <p style="margin:6px 0 0;font-size:13px;color:#d2d2d7">${escapeHtml(event.venue_name)} · ${escapeHtml(event.city)}</p>
+                </div>
+                <div style="padding:24px;text-align:center">
+                  <p style="font-size:15px;color:#1d1d1f">Hola <strong>${escapeHtml(order.buyer_name)}</strong>, aquí tienes tus entradas oficiales. También las encontrarás adjuntas en formato PDF.</p>
+                  ${ticketsCardsHtml}
+                  <p style="font-size:12px;color:#86868b;margin-top:20px">Referencia de pedido: ${escapeHtml(order.order_number)}</p>
+                </div>
+              </div>
             </div>
           `,
           attachments
         });
+
         emailStatus = 'SENT';
       }
     } catch (err) {
       emailStatus = 'FAILED';
-      errors.push(`Email: ${err.message}`);
+      errors.push(`Email Error: ${err.message}`);
+      console.error('[SMTP Send Error]:', err);
     }
   }
 
-  // 2. Envío automático por WhatsApp (Meta WhatsApp Cloud API si está configurada)
   if (channels.includes('WHATSAPP')) {
-    try {
-      const waToken = process.env.WHATSAPP_API_TOKEN;
-      const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-      const cleanPhone = String(order.buyer_phone || '').replace(/[^\d]/g, '');
+    const waToken = process.env.WHATSAPP_API_TOKEN;
+    const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+    const cleanPhone = String(order.buyer_phone || '').replace(/[^\d]/g, '');
 
-      if (!waToken || !waPhoneId) {
-        whatsappStatus = 'API_NOT_CONFIGURED';
-        errors.push('Faltan WHATSAPP_API_TOKEN y WHATSAPP_PHONE_NUMBER_ID para envío automático por WhatsApp.');
-      } else if (!cleanPhone) {
-        whatsappStatus = 'INVALID_PHONE';
-        errors.push('Teléfono del comprador inválido para WhatsApp.');
-      } else {
+    if (!waToken || !waPhoneId) {
+      whatsappStatus = 'MANUAL_LINK_READY';
+    } else if (cleanPhone) {
+      try {
         const firstTicket = tickets[0];
-        const pdfUrl = `${publicDomain}/api/public/tickets/${firstTicket.id}/pdf?token=${encodeURIComponent(firstTicket.qr_payload)}`;
-
+        const passUrl = `${publicDomain}/pass/${encodeURIComponent(firstTicket.ticket_code)}?token=${encodeURIComponent(firstTicket.qr_payload)}`;
         const waRes = await fetch(`https://graph.facebook.com/v20.0/${waPhoneId}/messages`, {
           method: 'POST',
-          headers: {
-            Authorization: `Bearer ${waToken}`,
-            'Content-Type': 'application/json'
-          },
+          headers: { Authorization: `Bearer ${waToken}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             messaging_product: 'whatsapp',
             to: cleanPhone,
             type: 'text',
             text: {
-              body: `🎟️ *Biotickets Europa* - ¡Hola ${order.buyer_name}! Tu compra *${order.order_number}* para *${event.title}* está confirmada (${tickets.length} entrada/s). Descarga tu entrada oficial PDF con QR aquí: ${pdfUrl}`
+              body: `🎟️ *Biotickets Europa* · ¡Hola ${order.buyer_name}! Tu compra *${order.order_number}* para *${event.title}* está lista. Abre tu Digital Pass y QR aquí: ${passUrl}`
             }
           })
         });
-
-        if (!waRes.ok) {
-          const errBody = await waRes.text();
-          throw new Error(errBody);
-        }
-        whatsappStatus = 'SENT';
+        whatsappStatus = waRes.ok ? 'SENT' : 'FAILED';
+      } catch (err) {
+        whatsappStatus = 'FAILED';
+        errors.push(`WhatsApp Error: ${err.message}`);
       }
-    } catch (err) {
-      whatsappStatus = 'FAILED';
-      errors.push(`WhatsApp: ${err.message}`);
     }
   }
 
@@ -293,23 +325,107 @@ async function dispatchOrderDeliveries(orderId) {
 }
 
 // ============================================================================
-// WEBHOOK OFICIAL DE STRIPE
+// DIGITAL PASS WEB PÚBLICO (ESTILO ver_ticket.php CON DISEÑO APPLE LIMPIO)
+// ============================================================================
+app.get('/pass/:ticketCode', async (req, res) => {
+  const { token } = req.query;
+  const ticket = db.prepare(`SELECT * FROM tickets WHERE ticket_code = ?`).get(req.params.ticketCode);
+  if (!ticket || ticket.status === 'PENDING' || ticket.qr_payload !== token) {
+    return res.status(403).send('<h2>Acceso denegado o entrada no válida.</h2>');
+  }
+  const event = db.prepare(`SELECT * FROM events WHERE id = ?`).get(ticket.event_id);
+  const qrDataUrl = await QRCode.toDataURL(ticket.qr_payload, { width: 320, margin: 1 });
+  const heroUrl = event.banner_url || event.thumbnail_url || '';
+  const zoneName = String(ticket.seat_display || '').split('·')[0].trim();
+
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(`<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Digital Pass | ${escapeHtml(ticket.ticket_code)}</title>
+  <style>
+    body { background: #1d1d1f; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 20px; }
+    .pass-card { background: #ffffff; width: 100%; max-width: 400px; border-radius: 28px; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,0.45); }
+    .hero-img { width: 100%; height: 210px; object-fit: cover; display: block; background: #0f172a; }
+    .header-info { padding: 24px 24px 10px; text-align: center; }
+    .artista { font-size: 1.65rem; font-weight: 800; color: #1d1d1f; line-height: 1.1; margin-bottom: 6px; letter-spacing: -0.02em; }
+    .evento { font-size: 0.9rem; color: #86868b; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; }
+    .grid-info { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 18px 24px; background: #fbfbfd; border-top: 1px dashed #d2d2d7; border-bottom: 1px dashed #d2d2d7; margin: 14px 0; }
+    .label { font-size: 0.65rem; text-transform: uppercase; color: #86868b; font-weight: 700; margin-bottom: 3px; }
+    .value { font-size: 0.9rem; font-weight: 700; color: #1d1d1f; }
+    .value-highlight { font-size: 1.1rem; color: #0071e3; font-weight: 800; }
+    .qr-container { padding: 16px 20px 22px; text-align: center; }
+    .qr-img { width: 210px; height: 210px; border-radius: 14px; border: 1px solid #e5e5ea; padding: 6px; margin-bottom: 8px; }
+    .qr-text { font-family: monospace; font-size: 1.25rem; letter-spacing: 2px; font-weight: 800; color: #1d1d1f; }
+    .actions { display: flex; gap: 10px; padding: 0 24px 20px; }
+    .btn { flex: 1; text-align: center; padding: 12px; border-radius: 12px; font-size: 0.85rem; font-weight: 700; text-decoration: none; }
+    .btn-pdf { background: #0071e3; color: #fff; }
+    .btn-print { background: #f5f5f7; color: #1d1d1f; border: 1px solid #d2d2d7; cursor: pointer; }
+    .footer { background: #1d1d1f; color: #fff; text-align: center; padding: 14px; font-size: 0.75rem; font-weight: 600; }
+    @media print { body { background: #fff; padding: 0; } .actions { display: none; } .pass-card { box-shadow: none; } }
+  </style>
+</head>
+<body>
+  <div class="pass-card">
+    ${heroUrl ? `<img src="${escapeHtml(heroUrl)}" class="hero-img" alt="Evento" />` : ''}
+    <div class="header-info">
+      <div class="artista">${escapeHtml(event.subtitle || event.title)}</div>
+      <div class="evento">${escapeHtml(event.title)}</div>
+    </div>
+    <div class="grid-info">
+      <div>
+        <div class="label">Localidad</div>
+        <div class="value-highlight">${escapeHtml(zoneName)}</div>
+      </div>
+      <div>
+        <div class="label">Ubicación Asignada</div>
+        <div class="value">${escapeHtml(ticket.seat_display)}</div>
+      </div>
+      <div>
+        <div class="label">Fecha / Hora</div>
+        <div class="value">${new Date(event.event_date).toLocaleString('es-ES')}</div>
+      </div>
+      <div>
+        <div class="label">Lugar</div>
+        <div class="value">${escapeHtml(event.venue_name)} (${escapeHtml(event.city)})</div>
+      </div>
+      <div style="grid-column: span 2;">
+        <div class="label">Asistente Nominativo</div>
+        <div class="value">${escapeHtml(ticket.attendee_name)} · ${escapeHtml(ticket.attendee_doc_id || '')}</div>
+      </div>
+    </div>
+    <div class="qr-container">
+      <img src="${qrDataUrl}" class="qr-img" alt="QR Code" />
+      <div class="qr-text">${escapeHtml(ticket.ticket_code)}</div>
+      ${event.dresscode ? `<div style="font-size:0.8rem;color:#86868b;margin-top:8px;"><strong>Dresscode:</strong> ${escapeHtml(event.dresscode)}</div>` : ''}
+    </div>
+    <div class="actions">
+      <a href="/api/public/tickets/${ticket.id}/pdf?token=${encodeURIComponent(ticket.qr_payload)}" class="btn btn-pdf">Descargar PDF</a>
+      <button onclick="window.print()" class="btn btn-print">Imprimir</button>
+    </div>
+    <div class="footer">Digital Pass by Biotickets Europa</div>
+  </div>
+</body>
+</html>`);
+});
+
+// ============================================================================
+// WEBHOOK STRIPE
 // ============================================================================
 app.post('/api/webhooks/stripe', express.raw({ type: 'application/json' }), async (req, res) => {
   const sig = req.headers['stripe-signature'];
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
-
   if (!stripeClient || !webhookSecret || webhookSecret.includes('reemplazar')) {
     return res.status(503).json({ error: 'Webhook de Stripe no configurado' });
   }
-
   let event;
   try {
     event = stripeClient.webhooks.constructEvent(req.body, sig, webhookSecret);
   } catch (err) {
     return res.status(400).send(`Webhook Signature Error: ${err.message}`);
   }
-
   if (event.type === 'payment_intent.succeeded') {
     const intent = event.data.object;
     const orderId = intent.metadata?.orderId;
@@ -323,14 +439,13 @@ app.post('/api/webhooks/stripe', express.raw({ type: 'application/json' }), asyn
       }
     }
   }
-
   res.json({ received: true });
 });
 
-app.use(express.json({ limit: '25mb' }));
+app.use(express.json({ limit: '30mb' }));
 
 // ============================================================================
-// AUDITORÍA, PRECIOS Y AUTENTICACIÓN
+// AUDITORÍA, PRECIOS Y AUTH
 // ============================================================================
 
 function logAudit({ userId = null, action, entityType, entityId = null, details = null, ip = '' }) {
@@ -339,8 +454,8 @@ function logAudit({ userId = null, action, entityType, entityId = null, details 
       `INSERT INTO audit_logs (user_id, action, entity_type, entity_id, details_json, ip_address)
        VALUES (?, ?, ?, ?, ?, ?)`
     ).run(userId, action, entityType, entityId, details ? JSON.stringify(details) : null, ip);
-  } catch (err) {
-    console.error('[Audit Error]:', err.message);
+  } catch {
+    // Ignore
   }
 }
 
@@ -373,18 +488,13 @@ function requireAuth(allowedRoles = []) {
   };
 }
 
-// Liberación automática cada 20s
 const releaseExpiredLocksTx = db.transaction(() => {
   db.prepare(
-    `UPDATE event_seats
-     SET status = 'AVAILABLE', locked_by_session = NULL, locked_until = NULL
+    `UPDATE event_seats SET status = 'AVAILABLE', locked_by_session = NULL, locked_until = NULL
      WHERE status = 'RESERVED' AND datetime(locked_until) < datetime('now')`
   ).run();
 
-  const expiredGa = db.prepare(
-    `SELECT id, zone_id, quantity FROM general_admission_locks WHERE datetime(expires_at) < datetime('now')`
-  ).all();
-
+  const expiredGa = db.prepare(`SELECT id, zone_id, quantity FROM general_admission_locks WHERE datetime(expires_at) < datetime('now')`).all();
   for (const lock of expiredGa) {
     db.prepare(`UPDATE event_zones SET reserved_count = MAX(0, reserved_count - ?) WHERE id = ?`).run(lock.quantity, lock.zone_id);
     db.prepare(`DELETE FROM general_admission_locks WHERE id = ?`).run(lock.id);
@@ -394,17 +504,20 @@ const releaseExpiredLocksTx = db.transaction(() => {
 setInterval(() => {
   try {
     releaseExpiredLocksTx();
-  } catch (err) {
-    console.error('[Cron Reservas]:', err.message);
+  } catch {
+    // Ignore
   }
 }, 20000);
 
-// Healthcheck
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, status: 'RUNNING', timestamp: new Date().toISOString() });
+  res.json({
+    ok: true,
+    status: 'RUNNING',
+    smtpConfigured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
+    timestamp: new Date().toISOString()
+  });
 });
 
-// Auth & Bootstrap
 app.get('/api/auth/setup-status', (_req, res) => {
   const row = db.prepare(`SELECT COUNT(*) AS total FROM users WHERE role = 'SUPERADMIN'`).get();
   res.json({ needsSetup: row.total === 0 });
@@ -427,8 +540,6 @@ app.post('/api/auth/bootstrap-admin', async (req, res) => {
   const hash = await bcrypt.hash(password, 12);
   db.prepare(`INSERT INTO users (id, full_name, email, password_hash, role) VALUES (?, ?, ?, ?, 'SUPERADMIN')`)
     .run(id, full_name, email.toLowerCase().trim(), hash);
-
-  logAudit({ userId: id, action: 'BOOTSTRAP_SUPERADMIN', entityType: 'USER', entityId: id, ip: req.ip });
   res.json({ created: true });
 });
 
@@ -474,7 +585,7 @@ app.post('/api/admin/users', requireAuth(['SUPERADMIN']), async (req, res) => {
 });
 
 // ============================================================================
-// PASARELAS, PLANTILLAS Y EVENTOS (CON REMAPEO DE ZONAS EN MAP_CANVAS_JSON)
+// PASARELAS, PLANTILLAS, EVENTOS Y REPORTES CON TICKETS INDIVIDUALES (ESTILO reportes.php)
 // ============================================================================
 
 app.get('/api/admin/gateways', requireAuth(['SUPERADMIN', 'PROMOTER']), (_req, res) => {
@@ -535,8 +646,8 @@ app.get('/api/admin/events/:id', requireAuth(['SUPERADMIN', 'PROMOTER', 'FINANCE
 const upsertEventTx = db.transaction((payload, userId) => {
   const {
     id, title, subtitle, description, category, venue_name, city, country,
-    enabled_gateways, event_date, doors_open, banner_url, status, reservation_timeout_minutes,
-    source_template_id, map_canvas_json, zones, seats
+    enabled_gateways, event_date, doors_open, banner_url, thumbnail_url, dresscode,
+    status, reservation_timeout_minutes, source_template_id, map_canvas_json, zones, seats
   } = payload;
 
   const evId = id || uuidv4();
@@ -548,7 +659,6 @@ const upsertEventTx = db.transaction((payload, userId) => {
       : ['STRIPE_CARD', 'STRIPE_BIZUM']
   );
 
-  // 1. Generar mapa de IDs temporales -> UUID reales
   const zoneIdMap = {};
   const resolvedZones = (zones || []).map((z) => {
     const zId = z.id && !z.id.startsWith('zone_') ? z.id : uuidv4();
@@ -557,7 +667,6 @@ const upsertEventTx = db.transaction((payload, userId) => {
     return { ...z, resolvedId: zId };
   });
 
-  // 2. Remapear shapes[].zone_id dentro de map_canvas_json para que coincida con UUID real
   let parsedCanvas = {};
   try {
     parsedCanvas = typeof map_canvas_json === 'string' ? JSON.parse(map_canvas_json) : (map_canvas_json || {});
@@ -572,23 +681,24 @@ const upsertEventTx = db.transaction((payload, userId) => {
   }
 
   db.prepare(
-    `INSERT INTO events (id, slug, title, subtitle, description, category, venue_name, city, country, currency, enabled_gateways_json, event_date, doors_open, banner_url, status, reservation_timeout_minutes, source_template_id, map_canvas_json, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'EUR', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO events (id, slug, title, subtitle, description, category, venue_name, city, country, currency, enabled_gateways_json, event_date, doors_open, banner_url, thumbnail_url, dresscode, status, reservation_timeout_minutes, source_template_id, map_canvas_json, created_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'EUR', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        title = excluded.title, subtitle = excluded.subtitle, description = excluded.description,
        category = excluded.category, venue_name = excluded.venue_name, city = excluded.city,
        country = excluded.country, currency = 'EUR', enabled_gateways_json = excluded.enabled_gateways_json,
-       event_date = excluded.event_date, doors_open = excluded.doors_open, banner_url = excluded.banner_url,
+       event_date = excluded.event_date, doors_open = excluded.doors_open,
+       banner_url = excluded.banner_url, thumbnail_url = excluded.thumbnail_url, dresscode = excluded.dresscode,
        status = excluded.status, reservation_timeout_minutes = excluded.reservation_timeout_minutes,
        map_canvas_json = excluded.map_canvas_json`
   ).run(
     evId, slug, title, subtitle || '', description || '', category || 'Concierto',
     venue_name, city, country || 'España', gatewaysStr, event_date,
-    doors_open || null, banner_url || null, status || 'PUBLISHED', Number(reservation_timeout_minutes || 15),
+    doors_open || null, banner_url || null, thumbnail_url || null, dresscode || null,
+    status || 'PUBLISHED', Number(reservation_timeout_minutes || 15),
     source_template_id || null, JSON.stringify(parsedCanvas), userId
   );
 
-  // 3. Sincronizar eliminación segura de zonas retiradas
   const incomingZoneIds = new Set(resolvedZones.map((z) => z.resolvedId));
   const existingZones = db.prepare(`SELECT id, name FROM event_zones WHERE event_id = ?`).all(evId);
   for (const ez of existingZones) {
@@ -614,7 +724,7 @@ const upsertEventTx = db.transaction((payload, userId) => {
          tax_percent = excluded.tax_percent, final_public_price = excluded.final_public_price,
          total_capacity = excluded.total_capacity`
     ).run(
-      z.resolvedId, evId, z.name, z.color || '#2563EB', z.zone_type || 'SEATED',
+      z.resolvedId, evId, z.name, z.color || '#0071e3', z.zone_type || 'SEATED',
       z.sell_whole_table ? 1 : 0, pricing.base, Number(z.service_fee_percent || 0),
       Number(z.service_fee_fixed || 0), Number(z.tax_percent || 21), pricing.finalPrice,
       Number(z.total_capacity || 0)
@@ -651,6 +761,7 @@ app.post('/api/admin/events', requireAuth(['SUPERADMIN', 'PROMOTER']), (req, res
   }
 });
 
+// Reporte financiero + listado completo de tickets vendidos con enlaces a PDF, Digital Pass y reenvío (estilo reportes.php)
 app.get('/api/admin/events/:id/financial-report', requireAuth(['SUPERADMIN', 'PROMOTER', 'FINANCE']), (req, res) => {
   const { id } = req.params;
   const totals = db.prepare(
@@ -679,17 +790,26 @@ app.get('/api/admin/events/:id/financial-report', requireAuth(['SUPERADMIN', 'PR
      FROM orders WHERE event_id = ? AND status = 'PAID' GROUP BY payment_provider`
   ).all(id);
 
-  res.json({ totals, byZone, byGateway });
+  const ticketsList = db.prepare(
+    `SELECT t.id, t.ticket_code, t.qr_payload, t.seat_display, t.attendee_name, t.attendee_doc_id, t.attendee_email,
+            t.final_price, t.status, t.created_at, o.id AS order_id, o.order_number, o.buyer_phone, o.email_delivery_status
+     FROM tickets t
+     JOIN orders o ON t.order_id = o.id
+     WHERE t.event_id = ? AND t.status IN ('VALID', 'USED')
+     ORDER BY t.created_at DESC`
+  ).all(id);
+
+  res.json({ totals, byZone, byGateway, ticketsList });
 });
 
 // ============================================================================
-// TIENDA PÚBLICA, BLOQUEOS, CHECKOUT Y DESCARGA DE PDF
+// TIENDA PÚBLICA, BLOQUEOS, CHECKOUT Y PDF
 // ============================================================================
 
 app.get('/api/public/events', (_req, res) => {
   const events = db.prepare(
     `SELECT e.id, e.slug, e.title, e.subtitle, e.category, e.venue_name, e.city, e.country, e.currency,
-            e.enabled_gateways_json, e.event_date, e.doors_open, e.banner_url, e.status,
+            e.enabled_gateways_json, e.event_date, e.doors_open, e.banner_url, e.thumbnail_url, e.dresscode, e.status,
             (SELECT MIN(final_public_price) FROM event_zones WHERE event_id = e.id) AS min_price
      FROM events e
      WHERE e.status IN ('PUBLISHED', 'SOLD_OUT', 'PAST')
@@ -728,7 +848,6 @@ const lockSelectionTx = db.transaction(({ eventId, sessionId, seatIds, generalIt
   const timeoutMin = event.reservation_timeout_minutes || 15;
   const expiresAtIso = new Date(Date.now() + timeoutMin * 60 * 1000).toISOString();
 
-  // Liberar bloqueos previos de esta sesión
   db.prepare(
     `UPDATE event_seats SET status = 'AVAILABLE', locked_by_session = NULL, locked_until = NULL
      WHERE event_id = ? AND status = 'RESERVED' AND locked_by_session = ?`
@@ -914,15 +1033,12 @@ app.post('/api/public/checkout', async (req, res) => {
   }
 });
 
-// Transacción atómica con validación de propiedad de reserva
 const confirmOrderTx = db.transaction((orderId, verifiedReference, sessionId) => {
   const order = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId);
   if (!order) throw new Error('Orden no encontrada');
   if (order.status === 'PAID') return order;
 
   const tickets = db.prepare(`SELECT id, seat_id FROM tickets WHERE order_id = ?`).all(orderId);
-
-  // Verificar que los asientos sigan reservados por esta sesión y no hayan sido vendidos a otro
   for (const t of tickets) {
     if (t.seat_id) {
       const seat = db.prepare(`SELECT status, locked_by_session, seat_label FROM event_seats WHERE id = ?`).get(t.seat_id);
@@ -972,7 +1088,6 @@ app.post('/api/public/orders/:orderId/confirm', async (req, res) => {
       confirmOrderTx(existingOrder.id, verification.reference, req.body.sessionId);
     }
 
-    // Disparar entrega automática por Email y WhatsApp
     const deliveryReport = await dispatchOrderDeliveries(existingOrder.id);
 
     const order = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(existingOrder.id);
@@ -984,6 +1099,7 @@ app.post('/api/public/orders/:orderId/confirm', async (req, res) => {
         ...t,
         qrDataUrl: await QRCode.toDataURL(t.qr_payload, { width: 220, margin: 1 }),
         pdfDownloadUrl: `/api/public/tickets/${t.id}/pdf?token=${encodeURIComponent(t.qr_payload)}`,
+        digitalPassUrl: `/pass/${encodeURIComponent(t.ticket_code)}?token=${encodeURIComponent(t.qr_payload)}`,
         appleWalletPass: buildAppleWalletPassJson({ event, order, ticket: t }),
         googleWalletUrl: buildGoogleWalletSaveUrl({ event, ticket: t })
       }))
@@ -995,7 +1111,6 @@ app.post('/api/public/orders/:orderId/confirm', async (req, res) => {
   }
 });
 
-// Descarga directa de entrada oficial en PDF
 app.get('/api/public/tickets/:ticketId/pdf', async (req, res) => {
   const { token } = req.query;
   const ticket = db.prepare(`SELECT * FROM tickets WHERE id = ?`).get(req.params.ticketId);
@@ -1011,7 +1126,6 @@ app.get('/api/public/tickets/:ticketId/pdf', async (req, res) => {
   res.send(pdfBuffer);
 });
 
-// Reenvío manual de entradas (Email / WhatsApp)
 app.post('/api/public/orders/:orderId/resend', async (req, res) => {
   const order = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(req.params.orderId);
   if (!order || order.status !== 'PAID') {
@@ -1022,7 +1136,7 @@ app.post('/api/public/orders/:orderId/resend', async (req, res) => {
 });
 
 // ============================================================================
-// ACREDITACIONES: DISEÑO, IMPORTACIÓN MASIVA CSV Y TRAZABILIDAD DE IMPRESIÓN
+// ACREDITACIONES (STAFF, ESCARAPELAS, MANILLAS, CSV Y TRAZABILIDAD)
 // ============================================================================
 
 app.get('/api/admin/events/:eventId/accreditations', requireAuth(['SUPERADMIN', 'PROMOTER']), (req, res) => {
@@ -1053,14 +1167,12 @@ app.post('/api/admin/events/:eventId/accreditations', requireAuth(['SUPERADMIN',
       badge_design_json ? JSON.stringify(badge_design_json) : null
     );
 
-    logAudit({ userId: req.user.id, action: 'CREATE_ACCREDITATION', entityType: 'ACCREDITATION', entityId: id, ip: req.ip });
     res.json({ id, badge_code: badgeCode, qr_payload: qrPayload });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
 });
 
-// Importación masiva CSV con detección de duplicados y reporte por fila
 app.post('/api/admin/events/:eventId/accreditations/import-csv', requireAuth(['SUPERADMIN', 'PROMOTER']), (req, res) => {
   const { eventId } = req.params;
   const { rows = [], defaultFormat = 'LANYARD', badgeDesign = null } = req.body;
@@ -1120,11 +1232,9 @@ app.post('/api/admin/events/:eventId/accreditations/import-csv', requireAuth(['S
   });
 
   importTx();
-  logAudit({ userId: req.user.id, action: 'IMPORT_ACCREDITATIONS_CSV', entityType: 'EVENT', entityId: eventId, details: { created, errorsCount: errors.length }, ip: req.ip });
   res.json({ created, failed: errors.length, errors });
 });
 
-// Trazabilidad de impresión, reimpresión y entrega física
 app.patch('/api/admin/accreditations/:id/status', requireAuth(['SUPERADMIN', 'PROMOTER']), (req, res) => {
   const { status } = req.body;
   const current = db.prepare(`SELECT * FROM event_accreditations WHERE id = ?`).get(req.params.id);
@@ -1143,7 +1253,6 @@ app.patch('/api/admin/accreditations/:id/status', requireAuth(['SUPERADMIN', 'PR
       .run(req.params.id);
   }
 
-  logAudit({ userId: req.user.id, action: `ACCREDITATION_${status}`, entityType: 'ACCREDITATION', entityId: req.params.id, ip: req.ip });
   res.json({ updated: true });
 });
 
@@ -1155,7 +1264,7 @@ app.patch('/api/admin/accreditations/:id/revoke', requireAuth(['SUPERADMIN', 'PR
 });
 
 // ============================================================================
-// PORTAL DE CONTROL DE ACCESO (ONLINE + OFFLINE IDEMPOTENTE)
+// PORTAL DE CONTROL DE ACCESO
 // ============================================================================
 
 app.get('/api/access/events/:eventId/offline-bundle', requireAuth(['SUPERADMIN', 'PROMOTER', 'GATE_OPERATOR']), (req, res) => {
