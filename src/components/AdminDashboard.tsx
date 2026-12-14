@@ -1,287 +1,244 @@
 import React, { useState, useEffect } from 'react';
 import {
-  LayoutDashboard, PlusCircle, BarChart3, Users, BadgeCheck, LogOut,
-  Save, Calendar, MapPin, CreditCard, Clock, CheckCircle2
+  Calendar, Plus, BarChart3, Users, LogOut, Save, Shield,
+  Trash2, CheckCircle2, Image as ImageIcon, Download, ExternalLink, RefreshCw
 } from 'lucide-react';
-import {
-  AuthUser,
-  EventRecord,
-  EventZoneConfig,
-  VenueMapData,
-  VenueTemplateSummary
-} from '../types';
+import { AuthUser, EventRecord, EventZone, MapShape, SeatItem } from '../types';
 import { SeatMapStudio } from './SeatMapStudio';
 import { StaffAccreditationsManager } from './StaffAccreditationsManager';
 
 interface AdminDashboardProps {
-  token: string;
   user: AuthUser;
+  token: string;
   onLogout: () => void;
 }
 
-export const AdminDashboard: React.FC<AdminDashboardProps> = ({ token, user, onLogout }) => {
-  const [activeTab, setActiveTab] = useState<'EVENTS' | 'EDITOR' | 'REPORTS' | 'STAFF' | 'OPERATORS'>('EVENTS');
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, token, onLogout }) => {
+  const [activeTab, setActiveTab] = useState<'EVENTS' | 'EDITOR' | 'REPORTS' | 'STAFF' | 'USERS'>('EVENTS');
   const [events, setEvents] = useState<EventRecord[]>([]);
-  const [templates, setTemplates] = useState<VenueTemplateSummary[]>([]);
-  const [selectedEventId, setSelectedEventId] = useState<string>('');
+  const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
 
-  // Estado del formulario de creación / edición de evento
-  const [editingId, setEditingId] = useState<string | null>(null);
+  // Campos de creación/edición de evento + Miniatura + Banner + Dresscode
+  const [editingEventId, setEditingEventId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [subtitle, setSubtitle] = useState('');
+  const [description, setDescription] = useState('');
   const [category, setCategory] = useState('Concierto');
   const [venueName, setVenueName] = useState('');
   const [city, setCity] = useState('Madrid');
   const [country, setCountry] = useState('España');
-  const [currency, setCurrency] = useState<'EUR' | 'COP'>('EUR');
   const [enabledGateways, setEnabledGateways] = useState<string[]>(['STRIPE_CARD', 'STRIPE_BIZUM']);
-  const [eventDate, setEventDate] = useState('2026-12-30 21:00');
+  const [eventDate, setEventDate] = useState('2026-12-20T21:00');
+  const [doorsOpen, setDoorsOpen] = useState('19:30');
+  const [dresscode, setDresscode] = useState('');
   const [bannerUrl, setBannerUrl] = useState('');
-  const [status, setStatus] = useState<'DRAFT' | 'PUBLISHED' | 'SOLD_OUT' | 'PAST'>('PUBLISHED');
-  const [reservationTimeout, setReservationTimeout] = useState<number>(15);
-  const [sourceTemplateId, setSourceTemplateId] = useState<string | null>(null);
+  const [thumbnailUrl, setThumbnailUrl] = useState('');
+  const [eventStatus, setEventStatus] = useState('PUBLISHED');
+  const [timeoutMin, setTimeoutMin] = useState(15);
 
-  const [zones, setZones] = useState<EventZoneConfig[]>([]);
-  const [mapData, setMapData] = useState<VenueMapData>({
-    canvasWidth: 1200,
-    canvasHeight: 800,
-    backgroundOpacity: 0.45,
-    shapes: [],
-    seats: []
-  });
-  const [savingEvent, setSavingEvent] = useState(false);
-  const [saveMessage, setSaveMessage] = useState('');
+  const [zones, setZones] = useState<EventZone[]>([]);
+  const [seats, setSeats] = useState<SeatItem[]>([]);
+  const [mapData, setMapData] = useState<{
+    canvasWidth: number;
+    canvasHeight: number;
+    backgroundImage?: string;
+    shapes: MapShape[];
+  }>({ canvasWidth: 1200, canvasHeight: 800, shapes: [] });
 
-  // Reportes contables
-  const [financialReport, setFinancialReport] = useState<any>(null);
+  // Reportes
+  const [reportEventId, setReportEventId] = useState<string>('');
+  const [reportData, setReportData] = useState<any>(null);
+  const [resendingOrderId, setResendingOrderId] = useState<string | null>(null);
 
-  // Operarios y Usuarios
+  // Usuarios
   const [usersList, setUsersList] = useState<any[]>([]);
   const [newUserName, setNewUserName] = useState('');
   const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserPass, setNewUserPass] = useState('');
-  const [newUserRole, setNewUserRole] = useState('GATE_OPERATOR');
-  const [newUserGate, setNewUserGate] = useState('Puerta Principal');
+  const [newUserRole, setNewUserRole] = useState<'PROMOTER' | 'FINANCE' | 'GATE_OPERATOR'>('GATE_OPERATOR');
+  const [newUserGate, setNewUserGate] = useState('ACCESO_GENERAL');
 
   const authHeaders = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${token}`
   };
 
-  const loadAll = async () => {
-    const [evRes, tplRes] = await Promise.all([
-      fetch('/api/admin/events', { headers: authHeaders }),
-      fetch('/api/admin/templates', { headers: authHeaders })
-    ]);
-    if (evRes.ok) {
-      const evData = await evRes.json();
-      setEvents(evData);
-      if (evData.length > 0 && !selectedEventId) {
-        setSelectedEventId(evData[0].id);
-      }
-    }
-    if (tplRes.ok) {
-      setTemplates(await tplRes.json());
+  const loadEvents = async () => {
+    const res = await fetch('/api/admin/events', { headers: authHeaders });
+    if (res.ok) {
+      const data = await res.json();
+      setEvents(data);
+      if (data.length > 0 && !reportEventId) setReportEventId(data[0].id);
     }
   };
 
+  const loadUsers = async () => {
+    if (user.role !== 'SUPERADMIN') return;
+    const res = await fetch('/api/admin/users', { headers: authHeaders });
+    if (res.ok) setUsersList(await res.json());
+  };
+
   useEffect(() => {
-    loadAll();
+    loadEvents();
+    loadUsers();
   }, []);
 
-  // Cargar reporte contable al cambiar evento seleccionado
-  useEffect(() => {
-    if (activeTab === 'REPORTS' && selectedEventId) {
-      fetch(`/api/admin/events/${selectedEventId}/financial-report`, { headers: authHeaders })
-        .then((r) => r.json())
-        .then(setFinancialReport);
-    }
-    if (activeTab === 'OPERATORS' && user.role === 'SUPERADMIN') {
-      fetch('/api/admin/users', { headers: authHeaders })
-        .then((r) => r.json())
-        .then(setUsersList);
-    }
-  }, [activeTab, selectedEventId]);
+  const handleImageFileUpload = (e: React.ChangeEvent<HTMLInputElement>, target: 'BANNER' | 'THUMBNAIL') => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (target === 'BANNER') setBannerUrl(reader.result as string);
+      else setThumbnailUrl(reader.result as string);
+    };
+    reader.readAsDataURL(file);
+  };
 
   const startNewEvent = () => {
-    setEditingId(null);
+    setEditingEventId(null);
     setTitle('');
     setSubtitle('');
+    setDescription('');
     setCategory('Concierto');
     setVenueName('');
     setCity('Madrid');
     setCountry('España');
-    setCurrency('EUR');
     setEnabledGateways(['STRIPE_CARD', 'STRIPE_BIZUM']);
-    setEventDate('2026-12-30 21:00');
+    setEventDate('2026-12-20T21:00');
+    setDoorsOpen('19:30');
+    setDresscode('');
     setBannerUrl('');
-    setStatus('PUBLISHED');
-    setReservationTimeout(15);
-    setSourceTemplateId(null);
-    setZones([]);
-    setMapData({
-      canvasWidth: 1200,
-      canvasHeight: 800,
-      backgroundOpacity: 0.45,
-      shapes: [],
-      seats: []
-    });
-    setSaveMessage('');
+    setThumbnailUrl('');
+    setEventStatus('PUBLISHED');
+    setTimeoutMin(15);
+    setZones([
+      {
+        id: `zone_${Date.now()}`,
+        name: 'Platea General',
+        color: '#0071e3',
+        zone_type: 'SEATED',
+        sell_whole_table: 0,
+        base_price: 50,
+        service_fee_percent: 10,
+        service_fee_fixed: 1.5,
+        tax_percent: 21,
+        final_public_price: 68.37,
+        total_capacity: 0
+      }
+    ]);
+    setSeats([]);
+    setMapData({ canvasWidth: 1200, canvasHeight: 800, shapes: [] });
     setActiveTab('EDITOR');
   };
 
-  const editExistingEvent = async (evId: string) => {
+  const handleEditEvent = async (evId: string) => {
     const res = await fetch(`/api/admin/events/${evId}`, { headers: authHeaders });
     if (!res.ok) return;
     const data = await res.json();
     const ev = data.event;
-
-    setEditingId(ev.id);
+    setEditingEventId(ev.id);
     setTitle(ev.title);
     setSubtitle(ev.subtitle || '');
-    setCategory(ev.category);
+    setDescription(ev.description || '');
+    setCategory(ev.category || 'Concierto');
     setVenueName(ev.venue_name);
     setCity(ev.city);
-    setCountry(ev.country);
-    setCurrency(ev.currency);
-    try {
-      setEnabledGateways(JSON.parse(ev.enabled_gateways_json || '[]'));
-    } catch {
-      setEnabledGateways(['STRIPE_CARD']);
-    }
-    setEventDate(ev.event_date);
+    setCountry(ev.country || 'España');
+    setEventDate(ev.event_date ? ev.event_date.slice(0, 16) : '2026-12-20T21:00');
+    setDoorsOpen(ev.doors_open || '');
+    setDresscode(ev.dresscode || '');
     setBannerUrl(ev.banner_url || '');
-    setStatus(ev.status);
-    setReservationTimeout(ev.reservation_timeout_minutes || 15);
-    setSourceTemplateId(ev.source_template_id || null);
-
-    setZones(
-      (data.zones || []).map((z: any) => ({
-        ...z,
-        sell_whole_table: Boolean(z.sell_whole_table)
-      }))
-    );
-
-    let parsedCanvas: VenueMapData = {
-      canvasWidth: 1200,
-      canvasHeight: 800,
-      backgroundOpacity: 0.45,
-      shapes: [],
-      seats: []
-    };
+    setThumbnailUrl(ev.thumbnail_url || '');
+    setEventStatus(ev.status);
+    setTimeoutMin(ev.reservation_timeout_minutes || 15);
     try {
-      if (ev.map_canvas_json) parsedCanvas = JSON.parse(ev.map_canvas_json);
+      setEnabledGateways(JSON.parse(ev.enabled_gateways_json || '["STRIPE_CARD","STRIPE_BIZUM"]'));
     } catch {
-      // Mantiene por defecto
+      setEnabledGateways(['STRIPE_CARD', 'STRIPE_BIZUM']);
     }
-    setMapData({ ...parsedCanvas, seats: data.seats || parsedCanvas.seats || [] });
-    setSaveMessage('');
+    setZones(data.zones || []);
+    setSeats(data.seats || []);
+    try {
+      const parsedMap = ev.map_canvas_json ? JSON.parse(ev.map_canvas_json) : null;
+      setMapData(parsedMap && parsedMap.canvasWidth ? parsedMap : { canvasWidth: 1200, canvasHeight: 800, shapes: [] });
+    } catch {
+      setMapData({ canvasWidth: 1200, canvasHeight: 800, shapes: [] });
+    }
     setActiveTab('EDITOR');
-  };
-
-  // Clonación independiente desde la Biblioteca de Mapas
-  const handleLoadTemplate = async (templateId: string) => {
-    const res = await fetch(`/api/admin/templates/${templateId}`, { headers: authHeaders });
-    if (!res.ok) return;
-    const tpl = await res.json();
-    const rawMap = JSON.parse(tpl.map_json || '{}');
-
-    // Re-generar IDs únicos para garantizar clonación 100% independiente
-    const cloneSuffix = Date.now().toString().slice(-5);
-    const clonedSeats = (rawMap.seats || []).map((s: any, idx: number) => ({
-      ...s,
-      id: `seat_${cloneSuffix}_${idx}`,
-      status: 'AVAILABLE',
-      locked_by_session: null,
-      locked_until: null
-    }));
-
-    setSourceTemplateId(templateId);
-    setMapData({
-      canvasWidth: tpl.canvas_width || 1200,
-      canvasHeight: tpl.canvas_height || 800,
-      backgroundImage: tpl.background_image || null,
-      backgroundOpacity: rawMap.backgroundOpacity ?? 0.45,
-      shapes: rawMap.shapes || [],
-      seats: clonedSeats
-    });
-  };
-
-  const handleSaveToLibrary = async (
-    meta: { name: string; city: string; country: string },
-    currentMap: VenueMapData,
-    totalCapacity: number
-  ) => {
-    await fetch('/api/admin/templates', {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({
-        name: meta.name,
-        city: meta.city,
-        country: meta.country,
-        total_capacity: totalCapacity,
-        background_image: currentMap.backgroundImage || null,
-        canvas_width: currentMap.canvasWidth,
-        canvas_height: currentMap.canvasHeight,
-        map_json: {
-          backgroundOpacity: currentMap.backgroundOpacity,
-          shapes: currentMap.shapes,
-          seats: currentMap.seats.map((s) => ({ ...s, status: 'AVAILABLE' }))
-        }
-      })
-    });
-    const tplRes = await fetch('/api/admin/templates', { headers: authHeaders });
-    if (tplRes.ok) setTemplates(await tplRes.json());
-  };
-
-  const toggleGateway = (gw: string) => {
-    setEnabledGateways((prev) =>
-      prev.includes(gw) ? (prev.length > 1 ? prev.filter((item) => item !== gw) : prev) : [...prev, gw]
-    );
   };
 
   const handleSaveEvent = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSavingEvent(true);
-    setSaveMessage('');
+    setErrorMsg('');
+    setStatusMsg('');
+
+    const syncedZones = zones.map((z) => {
+      if (z.zone_type === 'GENERAL') return z;
+      const count = seats.filter((s) => s.zone_id === z.id).length;
+      return { ...z, total_capacity: count > 0 ? count : z.total_capacity };
+    });
+
+    const res = await fetch('/api/admin/events', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        id: editingEventId,
+        title,
+        subtitle,
+        description,
+        category,
+        venue_name: venueName,
+        city,
+        country,
+        enabled_gateways: enabledGateways,
+        event_date: eventDate,
+        doors_open: doorsOpen,
+        dresscode,
+        banner_url: bannerUrl,
+        thumbnail_url: thumbnailUrl,
+        status: eventStatus,
+        reservation_timeout_minutes: timeoutMin,
+        map_canvas_json: mapData,
+        zones: syncedZones,
+        seats
+      })
+    });
+
+    const data = await res.json();
+    if (!res.ok) {
+      setErrorMsg(data.error || 'Error guardando el evento');
+      return;
+    }
+
+    setStatusMsg('Evento, imágenes y mapa guardados correctamente.');
+    setEditingEventId(data.id);
+    loadEvents();
+  };
+
+  const loadFinancialReport = async (evId: string) => {
+    if (!evId) return;
+    const res = await fetch(`/api/admin/events/${evId}/financial-report`, { headers: authHeaders });
+    if (res.ok) setReportData(await res.json());
+  };
+
+  useEffect(() => {
+    if (activeTab === 'REPORTS' && reportEventId) {
+      loadFinancialReport(reportEventId);
+    }
+  }, [activeTab, reportEventId]);
+
+  const handleResendTicketEmail = async (orderId: string) => {
+    setResendingOrderId(orderId);
     try {
-      const res = await fetch('/api/admin/events', {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({
-          id: editingId,
-          title,
-          subtitle,
-          category,
-          venue_name: venueName,
-          city,
-          country,
-          currency,
-          enabled_gateways: enabledGateways,
-          event_date: eventDate,
-          banner_url: bannerUrl,
-          status,
-          reservation_timeout_minutes: reservationTimeout,
-          source_template_id: sourceTemplateId,
-          map_canvas_json: mapData,
-          zones,
-          seats: mapData.seats
-        })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Error guardando evento');
-      setEditingId(data.id);
-      setSelectedEventId(data.id);
-      setSaveMessage('Evento, localidades, precios finales y mapa guardados correctamente.');
-      await loadAll();
-    } catch (err: any) {
-      setSaveMessage(`Error: ${err.message}`);
+      await fetch(`/api/public/orders/${orderId}/resend`, { method: 'POST' });
+      await loadFinancialReport(reportEventId);
     } finally {
-      setSavingEvent(false);
+      setResendingOrderId(null);
     }
   };
 
-  const handleCreateOperator = async (e: React.FormEvent) => {
+  const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     const res = await fetch('/api/admin/users', {
       method: 'POST',
@@ -291,494 +248,327 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ token, user, onL
         email: newUserEmail,
         password: newUserPass,
         role: newUserRole,
-        assigned_gate: newUserGate
+        assigned_gate: newUserRole === 'GATE_OPERATOR' ? newUserGate : null
       })
     });
     if (res.ok) {
       setNewUserName('');
       setNewUserEmail('');
       setNewUserPass('');
-      const updated = await fetch('/api/admin/users', { headers: authHeaders });
-      if (updated.ok) setUsersList(await updated.json());
+      loadUsers();
     }
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-white flex flex-col">
-      {/* BARRA SUPERIOR ADMIN */}
-      <header className="bg-slate-900 border-b border-slate-800 px-6 py-3.5 flex flex-wrap items-center justify-between gap-4">
+    <div className="min-h-screen bg-[#f5f5f7] text-[#1d1d1f]">
+      {/* Barra superior estilo Apple */}
+      <header className="bg-white/90 backdrop-blur-md border-b border-[#d2d2d7] px-6 py-3.5 flex flex-wrap items-center justify-between gap-4 sticky top-0 z-30">
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-emerald-500 text-slate-950 flex items-center justify-center font-black">
-            BT
+          <div className="w-9 h-9 rounded-xl bg-[#0071e3] flex items-center justify-center font-black text-white shadow-sm">
+            B
           </div>
           <div>
-            <span className="font-black text-base block leading-none">
-              BIOTICKETS <span className="text-emerald-400">ADMIN STUDIO</span>
-            </span>
-            <span className="text-[11px] text-slate-400">
-              {user.full_name} ({user.role})
-            </span>
+            <h1 className="font-extrabold text-sm tracking-tight text-[#1d1d1f]">
+              Biotickets Europa <span className="text-[#0071e3]">Admin Studio</span>
+            </h1>
+            <p className="text-[11px] text-[#86868b]">
+              {user.full_name} · <span className="font-semibold text-[#1d1d1f]">{user.role}</span>
+            </p>
           </div>
         </div>
 
-        <nav className="flex flex-wrap items-center gap-2 text-xs font-bold">
+        <nav className="flex flex-wrap items-center gap-2 text-xs">
           <button
             type="button"
             onClick={() => setActiveTab('EVENTS')}
-            className={`px-3.5 py-2 rounded-xl flex items-center gap-1.5 ${
-              activeTab === 'EVENTS' ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+            className={`px-3.5 py-2 rounded-full font-bold flex items-center gap-1.5 transition ${
+              activeTab === 'EVENTS' ? 'bg-[#1d1d1f] text-white' : 'bg-[#f5f5f7] text-[#1d1d1f] hover:bg-slate-200'
             }`}
           >
-            <LayoutDashboard className="w-4 h-4" /> Eventos
+            <Calendar className="w-3.5 h-3.5" /> Mis Eventos
           </button>
           <button
             type="button"
             onClick={startNewEvent}
-            className={`px-3.5 py-2 rounded-xl flex items-center gap-1.5 ${
-              activeTab === 'EDITOR' ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+            className={`px-3.5 py-2 rounded-full font-bold flex items-center gap-1.5 transition ${
+              activeTab === 'EDITOR' ? 'bg-[#0071e3] text-white' : 'bg-[#f5f5f7] text-[#1d1d1f] hover:bg-slate-200'
             }`}
           >
-            <PlusCircle className="w-4 h-4" /> Crear / Editar Evento
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('REPORTS')}
-            className={`px-3.5 py-2 rounded-xl flex items-center gap-1.5 ${
-              activeTab === 'REPORTS' ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300'
-            }`}
-          >
-            <BarChart3 className="w-4 h-4" /> Reportes Contables
+            <Plus className="w-3.5 h-3.5" /> Crear / Editar Evento
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('STAFF')}
-            className={`px-3.5 py-2 rounded-xl flex items-center gap-1.5 ${
-              activeTab === 'STAFF' ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+            className={`px-3.5 py-2 rounded-full font-bold flex items-center gap-1.5 transition ${
+              activeTab === 'STAFF' ? 'bg-[#1d1d1f] text-white' : 'bg-[#f5f5f7] text-[#1d1d1f] hover:bg-slate-200'
             }`}
           >
-            <BadgeCheck className="w-4 h-4" /> Staff y Escarapelas
+            <Shield className="w-3.5 h-3.5" /> Staff y Escarapelas
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('REPORTS')}
+            className={`px-3.5 py-2 rounded-full font-bold flex items-center gap-1.5 transition ${
+              activeTab === 'REPORTS' ? 'bg-[#1d1d1f] text-white' : 'bg-[#f5f5f7] text-[#1d1d1f] hover:bg-slate-200'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5" /> Reportes y Entradas
           </button>
           {user.role === 'SUPERADMIN' && (
             <button
               type="button"
-              onClick={() => setActiveTab('OPERATORS')}
-              className={`px-3.5 py-2 rounded-xl flex items-center gap-1.5 ${
-                activeTab === 'OPERATORS' ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+              onClick={() => setActiveTab('USERS')}
+              className={`px-3.5 py-2 rounded-full font-bold flex items-center gap-1.5 transition ${
+                activeTab === 'USERS' ? 'bg-[#1d1d1f] text-white' : 'bg-[#f5f5f7] text-[#1d1d1f] hover:bg-slate-200'
               }`}
             >
-              <Users className="w-4 h-4" /> Operarios Puerta
+              <Users className="w-3.5 h-3.5" /> Equipo
             </button>
           )}
           <button
             type="button"
             onClick={onLogout}
-            className="px-3 py-2 rounded-xl bg-rose-600/20 text-rose-400 hover:bg-rose-600/30 flex items-center gap-1"
+            className="px-3 py-2 rounded-full bg-rose-50 text-rose-600 border border-rose-200 font-bold flex items-center gap-1"
           >
-            <LogOut className="w-4 h-4" /> Salir
+            <LogOut className="w-3.5 h-3.5" /> Salir
           </button>
         </nav>
       </header>
 
-      <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 flex-1">
-        {/* TAB 1: LISTA DE EVENTOS */}
+      <main className="max-w-7xl mx-auto p-6">
+        {/* TAB 1: EVENTOS */}
         {activeTab === 'EVENTS' && (
-          <div className="space-y-4">
+          <div className="space-y-6">
             <div className="flex items-center justify-between">
-              <h2 className="text-xl font-black">Eventos Configurados ({events.length})</h2>
+              <div>
+                <h2 className="text-2xl font-extrabold tracking-tight">Eventos Activos y Cartelera</h2>
+                <p className="text-xs text-[#86868b]">Gestiona imágenes, localidades, precios y planos de sala</p>
+              </div>
               <button
                 type="button"
                 onClick={startNewEvent}
-                className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold px-4 py-2 rounded-xl text-xs"
+                className="bg-[#0071e3] hover:bg-[#0077ed] text-white font-bold px-5 py-2.5 rounded-full text-xs flex items-center gap-2 shadow-sm"
               >
-                + Nuevo Evento
+                <Plus className="w-4 h-4" /> Nuevo Evento
               </button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {events.map((ev) => (
-                <div key={ev.id} className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col justify-between gap-4">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="bg-emerald-500/20 text-emerald-300 px-2.5 py-0.5 rounded-full font-bold">
-                        {ev.status}
-                      </span>
-                      <span className="text-slate-400 font-mono">{ev.currency}</span>
-                    </div>
-                    <h3 className="font-bold text-base text-white">{ev.title}</h3>
-                    <p className="text-xs text-slate-400 flex items-center gap-1.5">
-                      <Calendar className="w-3.5 h-3.5" /> {ev.event_date}
-                    </p>
-                    <p className="text-xs text-slate-400 flex items-center gap-1.5">
-                      <MapPin className="w-3.5 h-3.5" /> {ev.venue_name} ({ev.city}, {ev.country})
-                    </p>
-                  </div>
-
-                  <div className="border-t border-slate-800 pt-3 flex items-center justify-between text-xs">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {events.map((ev: any) => {
+                const cover = ev.thumbnail_url || ev.banner_url;
+                return (
+                  <div key={ev.id} className="bg-white border border-[#d2d2d7] rounded-[24px] overflow-hidden shadow-sm flex flex-col justify-between">
                     <div>
-                      <span className="text-slate-400 block">Vendidas / Aforo</span>
-                      <strong className="text-white">
-                        {ev.tickets_sold || 0} / {ev.total_capacity || 0}
-                      </strong>
+                      {cover ? (
+                        <img src={cover} alt={ev.title} className="w-full h-40 object-cover" />
+                      ) : (
+                        <div className="w-full h-40 bg-slate-100 flex items-center justify-center text-xs text-[#86868b]">
+                          Sin imagen de portada
+                        </div>
+                      )}
+                      <div className="p-5 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-bold uppercase px-2.5 py-1 rounded-full bg-[#0071e3]/10 text-[#0071e3]">
+                            {ev.status}
+                          </span>
+                          <span className="text-xs text-[#86868b] font-semibold">{ev.city}</span>
+                        </div>
+                        <h3 className="font-extrabold text-base text-[#1d1d1f]">{ev.title}</h3>
+                        {ev.subtitle && <p className="text-xs text-[#86868b]">{ev.subtitle}</p>}
+                        <p className="text-xs text-[#1d1d1f]">
+                          {ev.venue_name} · {new Date(ev.event_date).toLocaleDateString('es-ES')}
+                        </p>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => editExistingEvent(ev.id)}
-                      className="bg-indigo-600 hover:bg-indigo-500 px-3.5 py-2 rounded-xl font-bold"
-                    >
-                      Editar Evento y Mapa
-                    </button>
+
+                    <div className="p-5 pt-0 space-y-3">
+                      <div className="grid grid-cols-2 gap-2 bg-[#f5f5f7] p-3 rounded-2xl text-xs">
+                        <div>
+                          <span className="text-[#86868b] block text-[10px] uppercase font-bold">Vendidas</span>
+                          <strong className="text-[#1d1d1f]">{ev.tickets_sold || 0} / {ev.total_capacity || 0}</strong>
+                        </div>
+                        <div>
+                          <span className="text-[#86868b] block text-[10px] uppercase font-bold">Recaudación</span>
+                          <strong className="text-[#0071e3]">€ {Number(ev.gross_revenue || 0).toFixed(2)}</strong>
+                        </div>
+                      </div>
+
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleEditEvent(ev.id)}
+                          className="flex-1 bg-[#1d1d1f] hover:bg-black text-white font-bold py-2.5 rounded-xl text-xs"
+                        >
+                          Editar Evento y Mapa
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReportEventId(ev.id);
+                            setActiveTab('REPORTS');
+                          }}
+                          className="px-3.5 bg-[#f5f5f7] hover:bg-slate-200 border border-[#d2d2d7] rounded-xl text-xs font-bold"
+                        >
+                          Reportes
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
 
-        {/* TAB 2: CREADOR / EDITOR DE EVENTOS + MAPA DE ASIENTOS */}
+        {/* TAB 2: CREAR / EDITAR EVENTO + IMÁGENES BANNER / MINIATURA + MAPA */}
         {activeTab === 'EDITOR' && (
           <form onSubmit={handleSaveEvent} className="space-y-6">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-lg font-black">
-                  {editingId ? 'Editar Evento y Configuración' : 'Crear Nuevo Evento'}
-                </h2>
-                <button
-                  type="submit"
-                  disabled={savingEvent}
-                  className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black px-5 py-2.5 rounded-xl text-xs flex items-center gap-2"
-                >
-                  <Save className="w-4 h-4" />
-                  {savingEvent ? 'Guardando...' : 'Guardar y Publicar Evento'}
-                </button>
+            <div className="flex flex-wrap items-center justify-between gap-4 bg-white border border-[#d2d2d7] p-5 rounded-[24px] shadow-sm">
+              <div>
+                <h2 className="text-xl font-extrabold">{editingEventId ? 'Editar Evento y Plano' : 'Nuevo Evento'}</h2>
+                <p className="text-xs text-[#86868b]">Configura la ficha visual, banner, miniatura, localidades y mapa de sala</p>
               </div>
+              <button
+                type="submit"
+                className="bg-[#0071e3] hover:bg-[#0077ed] text-white font-bold px-6 py-3 rounded-full text-xs flex items-center gap-2 shadow-sm"
+              >
+                <Save className="w-4 h-4" /> Guardar y Publicar Evento
+              </button>
+            </div>
 
-              {saveMessage && (
-                <div className="bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 px-4 py-3 rounded-xl text-xs flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>{saveMessage}</span>
-                </div>
-              )}
+            {statusMsg && (
+              <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 px-4 py-3 rounded-2xl text-xs font-bold flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4" /> {statusMsg}
+              </div>
+            )}
+            {errorMsg && (
+              <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-2xl text-xs font-bold">
+                {errorMsg}
+              </div>
+            )}
+
+            {/* Información General + Imágenes */}
+            <div className="bg-white border border-[#d2d2d7] rounded-[24px] p-6 space-y-5">
+              <h3 className="font-extrabold text-sm text-[#0071e3]">1. Información del Evento e Identidad Visual</h3>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
                 <div>
-                  <label className="text-slate-400 block mb-1">Título del Evento *</label>
+                  <label className="font-bold text-[#86868b] block mb-1">Nombre del Evento *</label>
                   <input
                     type="text"
                     required
+                    placeholder="Ej: Noche de Gala Madrid"
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    className="w-full border border-[#d2d2d7] rounded-xl px-3.5 py-2.5"
                   />
                 </div>
                 <div>
-                  <label className="text-slate-400 block mb-1">Recinto / Teatro / Estadio *</label>
+                  <label className="font-bold text-[#86868b] block mb-1">Artista Principal / Subtítulo *</label>
+                  <input
+                    type="text"
+                    placeholder="Ej: DJ Holmes · En Vivo"
+                    value={subtitle}
+                    onChange={(e) => setSubtitle(e.target.value)}
+                    className="w-full border border-[#d2d2d7] rounded-xl px-3.5 py-2.5"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-[#86868b] block mb-1">Categoría</label>
+                  <select
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full border border-[#d2d2d7] rounded-xl px-3.5 py-2.5 bg-white"
+                  >
+                    <option value="Concierto">Concierto</option>
+                    <option value="Festival">Festival</option>
+                    <option value="Teatro">Teatro / Espectáculo</option>
+                    <option value="Gala / Club">Gala / Club</option>
+                    <option value="Congreso">Congreso / Conferencia</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="font-bold text-[#86868b] block mb-1">Recinto / Lugar *</label>
                   <input
                     type="text"
                     required
+                    placeholder="Ej: Latin Palace Madrid"
                     value={venueName}
                     onChange={(e) => setVenueName(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    className="w-full border border-[#d2d2d7] rounded-xl px-3.5 py-2.5"
                   />
                 </div>
                 <div>
-                  <label className="text-slate-400 block mb-1">Fecha y Hora *</label>
+                  <label className="font-bold text-[#86868b] block mb-1">Ciudad *</label>
                   <input
                     type="text"
+                    required
+                    value={city}
+                    onChange={(e) => setCity(e.target.value)}
+                    className="w-full border border-[#d2d2d7] rounded-xl px-3.5 py-2.5"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-[#86868b] block mb-1">Código de Vestimenta (Dresscode)</label>
+                  <input
+                    type="text"
+                    placeholder="Ej: Gala / Etiqueta"
+                    value={dresscode}
+                    onChange={(e) => setDresscode(e.target.value)}
+                    className="w-full border border-[#d2d2d7] rounded-xl px-3.5 py-2.5"
+                  />
+                </div>
+
+                <div>
+                  <label className="font-bold text-[#86868b] block mb-1">Fecha y Hora del Evento *</label>
+                  <input
+                    type="datetime-local"
                     required
                     value={eventDate}
                     onChange={(e) => setEventDate(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    className="w-full border border-[#d2d2d7] rounded-xl px-3.5 py-2.5"
                   />
                 </div>
-
                 <div>
-                  <label className="text-slate-400 block mb-1">País y Moneda del Evento *</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={country}
-                      onChange={(e) => setCountry(e.target.value)}
-                      className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                    />
-                    <select
-                      value={currency}
-                      onChange={(e) => {
-                        const nextCurr = e.target.value as 'EUR' | 'COP';
-                        setCurrency(nextCurr);
-                        setEnabledGateways(nextCurr === 'COP' ? ['WOMPI'] : ['STRIPE_CARD', 'STRIPE_BIZUM']);
-                      }}
-                      className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                    >
-                      <option value="EUR">EUR (€ Europa)</option>
-                      <option value="COP">COP ($ Colombia)</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="text-slate-400 block mb-1">Ciudad y Estado</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={city}
-                      onChange={(e) => setCity(e.target.value)}
-                      className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                    />
-                    <select
-                      value={status}
-                      onChange={(e) => setStatus(e.target.value as any)}
-                      className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                    >
-                      <option value="PUBLISHED">Publicado (En Venta)</option>
-                      <option value="DRAFT">Borrador (Oculto)</option>
-                      <option value="SOLD_OUT">Agotado</option>
-                      <option value="PAST">Evento Pasado</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="text-slate-400 block mb-1 flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5 text-amber-400" /> Tiempo Bloqueo Carrito (Minutos)
-                  </label>
+                  <label className="font-bold text-[#86868b] block mb-1">Apertura de Puertas</label>
                   <input
-                    type="number"
-                    min="3"
-                    max="60"
-                    value={reservationTimeout}
-                    onChange={(e) => setReservationTimeout(Number(e.target.value))}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-bold"
+                    type="text"
+                    placeholder="Ej: 20:00"
+                    value={doorsOpen}
+                    onChange={(e) => setDoorsOpen(e.target.value)}
+                    className="w-full border border-[#d2d2d7] rounded-xl px-3.5 py-2.5"
                   />
+                </div>
+                <div>
+                  <label className="font-bold text-[#86868b] block mb-1">Estado en Cartelera</label>
+                  <select
+                    value={eventStatus}
+                    onChange={(e) => setEventStatus(e.target.value)}
+                    className="w-full border border-[#d2d2d7] rounded-xl px-3.5 py-2.5 bg-white font-bold"
+                  >
+                    <option value="PUBLISHED">PUBLISHED (En Venta Pública)</option>
+                    <option value="DRAFT">DRAFT (Borrador Oculto)</option>
+                    <option value="SOLD_OUT">SOLD_OUT (Agotado)</option>
+                  </select>
                 </div>
               </div>
 
-              {/* Configuración de Pasarelas Habilitadas para este Evento */}
-              <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 text-xs flex flex-wrap items-center gap-4">
-                <span className="font-bold text-slate-300 flex items-center gap-1.5">
-                  <CreditCard className="w-4 h-4 text-emerald-400" /> Pasarelas Activas en Checkout:
-                </span>
-                <label className="flex items-center gap-2 cursor-pointer">
+              {/* SUBIDA DE IMÁGENES: BANNER PRINCIPAL (TICKET/CABECERA) Y MINIATURA CARTELERA */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-[#d2d2d7] text-xs">
+                <div className="bg-[#f5f5f7] p-4 rounded-2xl border border-[#d2d2d7] space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-[#1d1d1f] flex items-center gap-1.5">
+                      <ImageIcon className="w-4 h-4 text-[#0071e3]" /> Imagen Banner Principal (Entrada PDF / Digital Pass)
+                    </span>
+                    <label className="bg-[#0071e3] text-white px-3 py-1.5 rounded-lg font-bold cursor-pointer">
+                      Subir Archivo
+                      <input type="file" accept="image/*" onChange={(e) => handleImageFileUpload(e, 'BANNER')} className="hidden" />
+                    </label>
+                  </div>
                   <input
-                    type="checkbox"
-                    checked={enabledGateways.includes('STRIPE_CARD')}
-                    onChange={() => toggleGateway('STRIPE_CARD')}
-                  />
-                  Stripe Tarjeta (EUR)
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={enabledGateways.includes('STRIPE_BIZUM')}
-                    onChange={() => toggleGateway('STRIPE_BIZUM')}
-                  />
-                  Bizum (EUR)
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={enabledGateways.includes('WOMPI')}
-                    onChange={() => toggleGateway('WOMPI')}
-                  />
-                  Wompi Colombia (COP)
-                </label>
-              </div>
-            </div>
-
-            {/* ESTUDIO DE MAPAS DE ASIENTOS Y CALCULADORA DE PRECIOS */}
-            <SeatMapStudio
-              currency={currency}
-              initialZones={zones}
-              initialMap={mapData}
-              templates={templates}
-              onLoadTemplate={handleLoadTemplate}
-              onSaveToLibrary={handleSaveToLibrary}
-              onChange={(nextZones, nextMap) => {
-                setZones(nextZones);
-                setMapData(nextMap);
-              }}
-            />
-          </form>
-        )}
-
-        {/* TAB 3: REPORTES CONTABLES DESGLOSADOS */}
-        {activeTab === 'REPORTS' && (
-          <div className="space-y-6">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
-              <h2 className="text-lg font-black">Liquidación Contable y Desglose Fiscal</h2>
-              <select
-                value={selectedEventId}
-                onChange={(e) => setSelectedEventId(e.target.value)}
-                className="bg-slate-950 border border-slate-700 rounded-xl px-4 py-2 text-xs font-bold"
-              >
-                {events.map((ev) => (
-                  <option key={ev.id} value={ev.id}>
-                    {ev.title} ({ev.currency})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {financialReport && (
-              <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  <div className="bg-slate-900 border border-slate-800 p-5 rounded-2xl">
-                    <span className="text-xs text-slate-400">Neto Organizador (Base)</span>
-                    <p className="text-2xl font-black text-white mt-1">
-                      {Number(financialReport.totals?.net_promoter || 0).toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="bg-slate-900 border border-slate-800 p-5 rounded-2xl">
-                    <span className="text-xs text-slate-400">Gastos de Gestión (Comisiones)</span>
-                    <p className="text-2xl font-black text-indigo-400 mt-1">
-                      {Number(financialReport.totals?.ticketing_fees || 0).toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="bg-slate-900 border border-slate-800 p-5 rounded-2xl">
-                    <span className="text-xs text-slate-400">IVA / Impuestos Recaudados</span>
-                    <p className="text-2xl font-black text-amber-400 mt-1">
-                      {Number(financialReport.totals?.taxes_collected || 0).toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="bg-slate-900 border border-emerald-500/40 p-5 rounded-2xl">
-                    <span className="text-xs text-emerald-400 font-bold">Total Bruto Facturado</span>
-                    <p className="text-2xl font-black text-emerald-400 mt-1">
-                      {Number(financialReport.totals?.gross_total || 0).toLocaleString()}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 overflow-x-auto">
-                  <h3 className="font-bold text-sm mb-3">Desglose por Localidad</h3>
-                  <table className="w-full text-left text-xs">
-                    <thead className="text-slate-400 border-b border-slate-800">
-                      <tr>
-                        <th className="py-2">Localidad</th>
-                        <th className="py-2">PVP Final</th>
-                        <th className="py-2">Vendidas</th>
-                        <th className="py-2">Neto Base</th>
-                        <th className="py-2">Comisiones</th>
-                        <th className="py-2">IVA</th>
-                        <th className="py-2">Total Bruto</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800">
-                      {(financialReport.byZone || []).map((row: any, i: number) => (
-                        <tr key={i}>
-                          <td className="py-2.5 font-bold">{row.zone_name}</td>
-                          <td className="py-2.5">{Number(row.final_public_price).toLocaleString()}</td>
-                          <td className="py-2.5">{row.sold_tickets}</td>
-                          <td className="py-2.5">{Number(row.net_amount).toLocaleString()}</td>
-                          <td className="py-2.5 text-indigo-400">{Number(row.fee_amount).toLocaleString()}</td>
-                          <td className="py-2.5 text-amber-400">{Number(row.tax_amount).toLocaleString()}</td>
-                          <td className="py-2.5 font-bold text-emerald-400">{Number(row.gross_amount).toLocaleString()}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-
-        {/* TAB 4: GESTIÓN DE STAFF, MÚSICOS, MESEROS Y ESCARAPELAS */}
-        {activeTab === 'STAFF' && (
-          <div className="space-y-4">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-300">Selecciona el evento a acreditar:</span>
-              <select
-                value={selectedEventId}
-                onChange={(e) => setSelectedEventId(e.target.value)}
-                className="bg-slate-950 border border-slate-700 rounded-xl px-4 py-2 text-xs font-bold"
-              >
-                {events.map((ev) => (
-                  <option key={ev.id} value={ev.id}>
-                    {ev.title}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {selectedEventId && (
-              <StaffAccreditationsManager
-                token={token}
-                eventId={selectedEventId}
-                eventTitle={events.find((e) => e.id === selectedEventId)?.title || ''}
-              />
-            )}
-          </div>
-        )}
-
-        {/* TAB 5: CREACIÓN DE OPERARIOS DE CONTROL DE ACCESO */}
-        {activeTab === 'OPERATORS' && user.role === 'SUPERADMIN' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <form onSubmit={handleCreateOperator} className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 text-xs">
-              <h3 className="font-bold text-base">Crear Usuario Operario / Taquilla</h3>
-              <input
-                type="text"
-                required
-                placeholder="Nombre completo"
-                value={newUserName}
-                onChange={(e) => setNewUserName(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2"
-              />
-              <input
-                type="email"
-                required
-                placeholder="Correo de acceso"
-                value={newUserEmail}
-                onChange={(e) => setNewUserEmail(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2"
-              />
-              <input
-                type="password"
-                required
-                placeholder="Contraseña"
-                value={newUserPass}
-                onChange={(e) => setNewUserPass(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2"
-              />
-              <select
-                value={newUserRole}
-                onChange={(e) => setNewUserRole(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2"
-              >
-                <option value="GATE_OPERATOR">Operario Control de Acceso (Puertas/Taquilla)</option>
-                <option value="PROMOTER">Promotor / Productor de Eventos</option>
-                <option value="FINANCE">Contabilidad / Finanzas</option>
-              </select>
-              <input
-                type="text"
-                placeholder="Puerta asignada (Ej: Puerta VIP / Taquilla 1)"
-                value={newUserGate}
-                onChange={(e) => setNewUserGate(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2"
-              />
-              <button type="submit" className="w-full bg-emerald-600 hover:bg-emerald-500 py-2.5 rounded-xl font-bold">
-                Crear Usuario
-              </button>
-            </form>
-
-            <div className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-3">
-              <h3 className="font-bold text-base">Usuarios Activos ({usersList.length})</h3>
-              <div className="space-y-2 text-xs">
-                {usersList.map((u) => (
-                  <div key={u.id} className="bg-slate-950 border border-slate-800 p-3 rounded-xl flex justify-between items-center">
-                    <div>
-                      <p className="font-bold">{u.full_name}</p>
-                      <p className="text-slate-400">{u.email}</p>
-                    </div>
-                    <div className="text-right">
-                      <span className="bg-indigo-500/20 text-indigo-300 px-2 py-0.5 rounded font-bold">{u.role}</span>
-                      {u.assigned_gate && <p className="text-slate-400 mt-1">{u.assigned_gate}</p>}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-      </main>
-    </div>
-  );
-};
+                    type="text"
+                    placeholder="O pega URL de imagen banner (https://...)"
+                    value={bannerUrl.startsWith('data:') ? 'Imagen cargada desde ordenador' : bannerUrl}
+                    onChange={(e) => setBannerUrl(e.target.value)}
+                    className="w-full bg-white border border-[#d2d2d7] rounded-xl px-3 py-
