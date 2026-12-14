@@ -1,7 +1,7 @@
-// Punto de entrada de producción: sirve la API (/api/*) y la web compilada (dist/).
-import { iniciar } from './server/index.js';
+import 'dotenv/config';
+import app from './server/app.js';
 
-iniciar().catch((err) => {
-  console.error('No se pudo iniciar el servidor:', err.message);
-  process.exit(1);
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`BioticketsEuropa activo en puerto ${PORT}`);
 });
