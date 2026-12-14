@@ -7,20 +7,101 @@ import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import db from './db.js';
-import { AVAILABLE_GATEWAYS, createPaymentSession } from './gateways.js';
+import {
+  AVAILABLE_GATEWAYS,
+  createPaymentSession,
+  verifyStripePayment,
+  stripeClient
+} from './gateways.js';
 import { buildAppleWalletPassJson, buildGoogleWalletSaveUrl } from './wallet.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const JWT_SECRET = process.env.JWT_SECRET || 'BioticketsEuropa_SuperSecretKey_3iMarketing_2026!';
 
-app.use(cors());
-app.use(express.json({ limit: '30mb' }));
+// 1. Validación estricta de JWT_SECRET en producción
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET || JWT_SECRET.length < 24) {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('FATAL: JWT_SECRET debe definirse en .env con al menos 24 caracteres.');
+  }
+}
+const ACTIVE_JWT_SECRET = JWT_SECRET || 'dev_only_local_secret_change_in_prod_2026';
+
+// 2. CORS restringido a los subdominios oficiales del proyecto
+const ALLOWED_ORIGINS = [
+  'https://eurobiotickets.3imarketingdigital.com',
+  'https://admin-eurobiotickets.3imarketingdigital.com',
+  'https://access-eurobiotickets.3imarketingdigital.com',
+  'https://admin_eurobiotickets.3imarketingdigital.com',
+  'https://access_eurobiotickets.3imarketingdigital.com',
+  process.env.PUBLIC_DOMAIN,
+  process.env.ADMIN_DOMAIN,
+  process.env.ACCESS_DOMAIN,
+  'http://localhost:3000',
+  'http://localhost:5173'
+].filter(Boolean);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin || ALLOWED_ORIGINS.includes(origin) || origin.endsWith('.airoapp.ai')) {
+        return callback(null, true);
+      }
+      return callback(new Error('Origen no autorizado por política CORS'));
+    },
+    credentials: true
+  })
+);
+
+// Migración segura para idempotencia offline (scan_uuid único)
+try {
+  db.exec(`ALTER TABLE scan_logs ADD COLUMN scan_uuid TEXT;`);
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_scan_logs_uuid ON scan_logs(scan_uuid);`);
+} catch {
+  // La columna ya existe
+}
 
 // ============================================================================
-// 1. UTILIDADES DE AUDITORÍA Y CÁLCULO FINANCIERO TODO INCLUIDO
+// WEBHOOK OFICIAL DE STRIPE (RAW BODY PARA VERIFICAR FIRMA CRIPTOGRÁFICA)
+// ============================================================================
+app.post('/api/webhooks/stripe', express.raw({ type: 'application/json' }), (req, res) => {
+  const sig = req.headers['stripe-signature'];
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+
+  if (!stripeClient || !webhookSecret || webhookSecret.includes('reemplazar')) {
+    return res.status(503).json({ error: 'Webhook de Stripe no configurado' });
+  }
+
+  let event;
+  try {
+    event = stripeClient.webhooks.constructEvent(req.body, sig, webhookSecret);
+  } catch (err) {
+    return res.status(400).send(`Webhook Signature Error: ${err.message}`);
+  }
+
+  if (event.type === 'payment_intent.succeeded') {
+    const intent = event.data.object;
+    const orderId = intent.metadata?.orderId;
+    const sessionId = intent.metadata?.sessionId;
+    if (orderId) {
+      try {
+        confirmOrderTx(orderId, intent.id, sessionId || '');
+      } catch (err) {
+        console.error('[Stripe Webhook Confirm Error]:', err.message);
+      }
+    }
+  }
+
+  res.json({ received: true });
+});
+
+// Parser JSON para el resto de la API
+app.use(express.json({ limit: '25mb' }));
+
+// ============================================================================
+// UTILIDADES DE AUDITORÍA Y CÁLCULO FINANCIERO TODO INCLUIDO
 // ============================================================================
 
 function logAudit({ userId = null, action, entityType, entityId = null, details = null, ip = '' }) {
@@ -51,9 +132,9 @@ function requireAuth(allowedRoles = []) {
     }
     try {
       const token = authHeader.split(' ')[1];
-      const decoded = jwt.verify(token, JWT_SECRET);
+      const decoded = jwt.verify(token, ACTIVE_JWT_SECRET);
       if (allowedRoles.length > 0 && !allowedRoles.includes(decoded.role)) {
-        return res.status(403).json({ error: 'No tienes permisos para acceder a este módulo' });
+        return res.status(403).json({ error: 'Permisos insuficientes para acceder a este módulo' });
       }
       req.user = decoded;
       next();
@@ -64,7 +145,7 @@ function requireAuth(allowedRoles = []) {
 }
 
 // ============================================================================
-// 2. WORKER: LIBERACIÓN AUTOMÁTICA DE RESERVAS EXPIRADAS (CADA 20 SEGUNDOS)
+// LIBERACIÓN AUTOMÁTICA DE RESERVAS EXPIRADAS (CADA 20 SEGUNDOS)
 // ============================================================================
 
 const releaseExpiredLocksTx = db.transaction(() => {
@@ -93,7 +174,7 @@ setInterval(() => {
 }, 20000);
 
 // ============================================================================
-// 3. AUTENTICACIÓN Y GESTIÓN DE ROLES (ADMIN Y OPERARIOS DE PUERTA)
+// AUTENTICACIÓN Y ALTA PROTEGIDA DE SUPERADMIN
 // ============================================================================
 
 app.get('/api/auth/setup-status', (_req, res) => {
@@ -102,16 +183,27 @@ app.get('/api/auth/setup-status', (_req, res) => {
 });
 
 app.post('/api/auth/bootstrap-admin', async (req, res) => {
-  const { full_name, email, password } = req.body;
+  const { full_name, email, password, setup_token } = req.body;
   const row = db.prepare(`SELECT COUNT(*) AS total FROM users WHERE role = 'SUPERADMIN'`).get();
   if (row.total > 0) {
     return res.status(403).json({ error: 'El administrador principal ya fue creado.' });
   }
+
+  const requiredToken = process.env.ADMIN_SETUP_TOKEN;
+  if (requiredToken && setup_token !== requiredToken) {
+    return res.status(403).json({ error: 'Código de autorización inicial (ADMIN_SETUP_TOKEN) inválido.' });
+  }
+
+  if (!password || password.length < 10) {
+    return res.status(400).json({ error: 'La contraseña del SuperAdmin debe tener al menos 10 caracteres.' });
+  }
+
   const id = uuidv4();
-  const hash = await bcrypt.hash(password, 10);
+  const hash = await bcrypt.hash(password, 12);
   db.prepare(`INSERT INTO users (id, full_name, email, password_hash, role) VALUES (?, ?, ?, ?, 'SUPERADMIN')`)
     .run(id, full_name, email.toLowerCase().trim(), hash);
 
+  logAudit({ userId: id, action: 'BOOTSTRAP_SUPERADMIN', entityType: 'USER', entityId: id, ip: req.ip });
   res.json({ created: true, message: 'SuperAdmin creado correctamente.' });
 });
 
@@ -125,14 +217,14 @@ app.post('/api/auth/login', async (req, res) => {
 
   if (portal === 'ADMIN' && user.role === 'GATE_OPERATOR') {
     return res.status(403).json({
-      error: 'Cuenta exclusiva de Control de Acceso. Ingresa por access_eurobiotickets.3imarketingdigital.com'
+      error: 'Cuenta exclusiva de Control de Acceso. Ingresa por access-eurobiotickets.3imarketingdigital.com'
     });
   }
 
   const token = jwt.sign(
     { id: user.id, email: user.email, name: user.full_name, role: user.role, gate: user.assigned_gate },
-    JWT_SECRET,
-    { expiresIn: '14h' }
+    ACTIVE_JWT_SECRET,
+    { expiresIn: '12h' }
   );
 
   logAudit({ userId: user.id, action: `LOGIN_${portal || 'SYSTEM'}`, entityType: 'USER', entityId: user.id, ip: req.ip });
@@ -170,7 +262,7 @@ app.post('/api/admin/users', requireAuth(['SUPERADMIN']), async (req, res) => {
 });
 
 // ============================================================================
-// 4. PASARELAS DISPONIBLES Y BIBLIOTECA DE MAPAS (PLANTILLAS REUTILIZABLES)
+// PASARELAS Y BIBLIOTECA DE MAPAS
 // ============================================================================
 
 app.get('/api/admin/gateways', requireAuth(['SUPERADMIN', 'PROMOTER']), (_req, res) => {
@@ -213,14 +305,14 @@ app.post('/api/admin/templates', requireAuth(['SUPERADMIN', 'PROMOTER']), (req, 
 });
 
 // ============================================================================
-// 5. EVENTOS, CONFIGURACIÓN DE PRECIOS Y REPORTES CONTABLES
+// EVENTOS Y REPORTES CONTABLES
 // ============================================================================
 
 app.get('/api/admin/events', requireAuth(['SUPERADMIN', 'PROMOTER', 'FINANCE', 'GATE_OPERATOR']), (_req, res) => {
   const rows = db.prepare(
     `SELECT e.*,
        (SELECT COALESCE(SUM(total_capacity), 0) FROM event_zones WHERE event_id = e.id) AS total_capacity,
-       (SELECT COUNT(*) FROM tickets WHERE event_id = e.id) AS tickets_sold,
+       (SELECT COUNT(*) FROM tickets WHERE event_id = e.id AND status IN ('VALID', 'USED')) AS tickets_sold,
        (SELECT COALESCE(SUM(total_paid), 0) FROM orders WHERE event_id = e.id AND status = 'PAID') AS gross_revenue
      FROM events e ORDER BY e.event_date DESC`
   ).all();
@@ -248,9 +340,7 @@ const upsertEventTx = db.transaction((payload, userId) => {
   const slug = `${baseSlug}-${evId.slice(0, 6)}`;
   const gatewaysStr = JSON.stringify(
     Array.isArray(enabled_gateways) && enabled_gateways.length > 0
-      ? enabled_gateways
-      : currency === 'COP'
-      ? ['WOMPI']
+      ? enabled_gateways.filter((g) => g === 'STRIPE_CARD' || g === 'STRIPE_BIZUM')
       : ['STRIPE_CARD', 'STRIPE_BIZUM']
   );
 
@@ -266,7 +356,7 @@ const upsertEventTx = db.transaction((payload, userId) => {
        map_canvas_json = excluded.map_canvas_json`
   ).run(
     evId, slug, title, subtitle || '', description || '', category || 'Concierto',
-    venue_name, city, country || 'España', currency || 'EUR', gatewaysStr, event_date,
+    venue_name, city, country || 'España', 'EUR', gatewaysStr, event_date,
     doors_open || null, banner_url || null, status || 'PUBLISHED', Number(reservation_timeout_minutes || 15),
     source_template_id || null,
     typeof map_canvas_json === 'string' ? map_canvas_json : JSON.stringify(map_canvas_json || {}),
@@ -328,7 +418,6 @@ app.post('/api/admin/events', requireAuth(['SUPERADMIN', 'PROMOTER']), (req, res
   }
 });
 
-// Reportes contables desglosados (Neto, Comisiones, IVA, Pasarelas)
 app.get('/api/admin/events/:id/financial-report', requireAuth(['SUPERADMIN', 'PROMOTER', 'FINANCE']), (req, res) => {
   const { id } = req.params;
   const totals = db.prepare(
@@ -347,7 +436,7 @@ app.get('/api/admin/events/:id/financial-report', requireAuth(['SUPERADMIN', 'PR
             COALESCE(SUM(t.tax_amount), 0) AS tax_amount,
             COALESCE(SUM(t.final_price), 0) AS gross_amount
      FROM event_zones z
-     LEFT JOIN tickets t ON t.zone_id = z.id
+     LEFT JOIN tickets t ON t.zone_id = z.id AND t.status IN ('VALID', 'USED')
      WHERE z.event_id = ?
      GROUP BY z.id`
   ).all(id);
@@ -361,7 +450,7 @@ app.get('/api/admin/events/:id/financial-report', requireAuth(['SUPERADMIN', 'PR
 });
 
 // ============================================================================
-// 6. ENDPOINTS PÚBLICOS (VENTA WEB AL CLIENTE)
+// ENDPOINTS PÚBLICOS (VENTA WEB, BLOQUEOS Y PAGO VERIFICADO)
 // ============================================================================
 
 app.get('/api/public/events', (_req, res) => {
@@ -378,7 +467,9 @@ app.get('/api/public/events', (_req, res) => {
 
 app.get('/api/public/events/:slugOrId', (req, res) => {
   const event = db.prepare(`SELECT * FROM events WHERE slug = ? OR id = ?`).get(req.params.slugOrId, req.params.slugOrId);
-  if (!event) return res.status(404).json({ error: 'Evento no encontrado' });
+  if (!event || event.status === 'DRAFT' || event.status === 'CANCELLED') {
+    return res.status(404).json({ error: 'Evento no disponible' });
+  }
 
   const zones = db.prepare(
     `SELECT id, name, color, zone_type, sell_whole_table, base_price, service_fee_percent, service_fee_fixed, tax_percent, final_public_price,
@@ -388,20 +479,22 @@ app.get('/api/public/events/:slugOrId', (req, res) => {
   ).all(event.id);
 
   const seats = db.prepare(
-    `SELECT id, zone_id, seat_type, table_group, row_label, seat_label, pos_x, pos_y, status, locked_by_session, locked_until
+    `SELECT id, zone_id, seat_type, table_group, row_label, seat_label, pos_x, pos_y, status
      FROM event_seats WHERE event_id = ?`
   ).all(event.id);
 
   res.json({ event, zones, seats });
 });
 
-// Bloqueo atómico en tiempo real (evita doble venta simultánea)
 const lockSelectionTx = db.transaction(({ eventId, sessionId, seatIds, generalItems }) => {
-  const event = db.prepare(`SELECT reservation_timeout_minutes FROM events WHERE id = ?`).get(eventId);
-  const timeoutMin = event?.reservation_timeout_minutes || 15;
+  const event = db.prepare(`SELECT reservation_timeout_minutes, status FROM events WHERE id = ?`).get(eventId);
+  if (!event || event.status !== 'PUBLISHED') {
+    throw new Error('Este evento no admite reservas en este momento.');
+  }
+
+  const timeoutMin = event.reservation_timeout_minutes || 15;
   const expiresAtIso = new Date(Date.now() + timeoutMin * 60 * 1000).toISOString();
 
-  // Liberar selección anterior de esta misma sesión
   db.prepare(
     `UPDATE event_seats SET status = 'AVAILABLE', locked_by_session = NULL, locked_until = NULL
      WHERE event_id = ? AND status = 'RESERVED' AND locked_by_session = ?`
@@ -452,12 +545,12 @@ app.post('/api/public/events/:eventId/lock', (req, res) => {
   }
 });
 
-// Checkout con RGPD + Nominatividad + Pasarela elegida
+// Crea orden PENDING y tickets en estado PENDING (no válidos en puerta hasta verificar cobro)
 const createOrderTx = db.transaction((payload, clientIp) => {
   const { eventId, sessionId, buyer, attendees, deliveryChannels, gdprMarketingAccepted, paymentProvider } = payload;
 
   const event = db.prepare(`SELECT * FROM events WHERE id = ?`).get(eventId);
-  if (!event) throw new Error('Evento inválido');
+  if (!event || event.status !== 'PUBLISHED') throw new Error('Evento no disponible para venta.');
 
   const lockedSeats = db.prepare(
     `SELECT s.*, z.base_price, z.service_fee_percent, z.service_fee_fixed, z.tax_percent, z.name AS zone_name
@@ -538,15 +631,16 @@ const createOrderTx = db.transaction((payload, clientIp) => {
     event.currency, subtotalBase.toFixed(2), totalFees.toFixed(2), totalTaxes.toFixed(2), totalPaid.toFixed(2), paymentProvider
   );
 
+  // Tickets nacen en estado PENDING hasta confirmar cobro real
   const insertTicket = db.prepare(
-    `INSERT INTO tickets (id, ticket_code, qr_payload, order_id, event_id, zone_id, seat_id, seat_display, attendee_name, attendee_doc_id, attendee_email, base_price, fee_amount, tax_amount, final_price)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO tickets (id, ticket_code, qr_payload, order_id, event_id, zone_id, seat_id, seat_display, attendee_name, attendee_doc_id, attendee_email, base_price, fee_amount, tax_amount, final_price, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`
   );
 
   for (const t of ticketsToCreate) {
     const tId = uuidv4();
     const ticketCode = `TKT-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-    const qrPayload = `BT_TKT|${eventId}|${tId}|${crypto.createHmac('sha256', JWT_SECRET).update(tId).digest('hex').slice(0, 16)}`;
+    const qrPayload = `BT_TKT|${eventId}|${tId}|${crypto.createHmac('sha256', ACTIVE_JWT_SECRET).update(tId).digest('hex').slice(0, 16)}`;
 
     insertTicket.run(
       tId, ticketCode, qrPayload, orderId, eventId, t.zoneId, t.seatId, t.seatDisplay,
@@ -555,7 +649,7 @@ const createOrderTx = db.transaction((payload, clientIp) => {
     );
   }
 
-  return { order: orderRecord, gdprToken };
+  return { order: orderRecord };
 });
 
 app.post('/api/public/checkout', async (req, res) => {
@@ -563,18 +657,22 @@ app.post('/api/public/checkout', async (req, res) => {
     return res.status(400).json({ error: 'Debes aceptar la Política de Privacidad (RGPD) para continuar.' });
   }
   try {
-    const { order, gdprToken } = createOrderTx(req.body, req.ip);
+    const { order } = createOrderTx(req.body, req.ip);
     const gateway = await createPaymentSession({
       provider: req.body.paymentProvider,
       order,
       sessionId: req.body.sessionId
     });
+
+    if (gateway.paymentIntentId) {
+      db.prepare(`UPDATE orders SET payment_reference = ? WHERE id = ?`).run(gateway.paymentIntentId, order.id);
+    }
+
     res.json({
       orderId: order.id,
       orderNumber: order.order_number,
       totalPaid: order.total_paid,
       currency: order.currency,
-      gdprToken,
       gateway
     });
   } catch (err) {
@@ -582,13 +680,14 @@ app.post('/api/public/checkout', async (req, res) => {
   }
 });
 
-// Confirmación de pago y generación de entradas + Wallet passes
-const confirmOrderTx = db.transaction((orderId, paymentReference, sessionId) => {
+// Transacción atómica de activación de entradas tras verificación de cobro
+const confirmOrderTx = db.transaction((orderId, verifiedReference, sessionId) => {
   const order = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId);
   if (!order) throw new Error('Orden no encontrada');
   if (order.status === 'PAID') return order;
 
-  db.prepare(`UPDATE orders SET status = 'PAID', payment_reference = ? WHERE id = ?`).run(paymentReference || 'APPROVED', orderId);
+  db.prepare(`UPDATE orders SET status = 'PAID', payment_reference = ? WHERE id = ?`).run(verifiedReference, orderId);
+  db.prepare(`UPDATE tickets SET status = 'VALID' WHERE order_id = ? AND status = 'PENDING'`).run(orderId);
 
   const tickets = db.prepare(`SELECT seat_id FROM tickets WHERE order_id = ? AND seat_id IS NOT NULL`).all(orderId);
   for (const t of tickets) {
@@ -596,21 +695,40 @@ const confirmOrderTx = db.transaction((orderId, paymentReference, sessionId) => 
       .run(orderId, t.seat_id);
   }
 
-  const gaLocks = db.prepare(`SELECT id, zone_id, quantity FROM general_admission_locks WHERE event_id = ? AND session_id = ?`).all(order.event_id, sessionId);
-  for (const lock of gaLocks) {
-    db.prepare(`UPDATE event_zones SET sold_count = sold_count + ?, reserved_count = MAX(0, reserved_count - ?) WHERE id = ?`)
-      .run(lock.quantity, lock.quantity, lock.zone_id);
-    db.prepare(`DELETE FROM general_admission_locks WHERE id = ?`).run(lock.id);
+  if (sessionId) {
+    const gaLocks = db.prepare(`SELECT id, zone_id, quantity FROM general_admission_locks WHERE event_id = ? AND session_id = ?`).all(order.event_id, sessionId);
+    for (const lock of gaLocks) {
+      db.prepare(`UPDATE event_zones SET sold_count = sold_count + ?, reserved_count = MAX(0, reserved_count - ?) WHERE id = ?`)
+        .run(lock.quantity, lock.quantity, lock.zone_id);
+      db.prepare(`DELETE FROM general_admission_locks WHERE id = ?`).run(lock.id);
+    }
   }
 
   return db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId);
 });
 
-app.post('/api/public/orders/:orderId/confirm', (req, res) => {
+// Confirmación verificando contra Stripe en el servidor (nunca confía en el cliente)
+app.post('/api/public/orders/:orderId/confirm', async (req, res) => {
   try {
-    const order = confirmOrderTx(req.params.orderId, req.body.paymentReference, req.body.sessionId);
+    const existingOrder = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(req.params.orderId);
+    if (!existingOrder) return res.status(404).json({ error: 'Orden no encontrada' });
+
+    if (existingOrder.status !== 'PAID') {
+      const paymentIntentId = req.body.paymentIntentId || existingOrder.payment_reference;
+      const expectedCents = Math.round(Number(existingOrder.total_paid) * 100);
+
+      const verification = await verifyStripePayment({
+        paymentIntentId,
+        expectedOrderId: existingOrder.id,
+        expectedAmountCents: expectedCents
+      });
+
+      confirmOrderTx(existingOrder.id, verification.reference, req.body.sessionId);
+    }
+
+    const order = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(existingOrder.id);
     const event = db.prepare(`SELECT * FROM events WHERE id = ?`).get(order.event_id);
-    const rawTickets = db.prepare(`SELECT * FROM tickets WHERE order_id = ?`).all(order.id);
+    const rawTickets = db.prepare(`SELECT * FROM tickets WHERE order_id = ? AND status = 'VALID'`).all(order.id);
 
     const tickets = rawTickets.map((t) => ({
       ...t,
@@ -620,12 +738,12 @@ app.post('/api/public/orders/:orderId/confirm', (req, res) => {
 
     res.json({ confirmed: true, order, event, tickets });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(402).json({ confirmed: false, error: err.message });
   }
 });
 
 // ============================================================================
-// 7. ACREDITACIONES DE STAFF, MÚSICOS, MESEROS Y ESCARAPELAS/MANILLAS
+// ACREDITACIONES DE STAFF, MÚSICOS, MESEROS Y ESCARAPELAS/MANILLAS
 // ============================================================================
 
 app.get('/api/admin/events/:eventId/accreditations', requireAuth(['SUPERADMIN', 'PROMOTER']), (req, res) => {
@@ -640,7 +758,7 @@ app.post('/api/admin/events/:eventId/accreditations', requireAuth(['SUPERADMIN',
   try {
     const id = uuidv4();
     const badgeCode = `STF-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-    const qrPayload = `BT_STF|${eventId}|${id}|${crypto.createHmac('sha256', JWT_SECRET).update(id).digest('hex').slice(0, 16)}`;
+    const qrPayload = `BT_STF|${eventId}|${id}|${crypto.createHmac('sha256', ACTIVE_JWT_SECRET).update(id).digest('hex').slice(0, 16)}`;
 
     db.prepare(
       `INSERT INTO event_accreditations (id, event_id, badge_code, qr_payload, full_name, doc_id, company, staff_role, photo_url, credential_format, allowed_zones_json, reentry_allowed)
@@ -665,30 +783,29 @@ app.patch('/api/admin/accreditations/:id/revoke', requireAuth(['SUPERADMIN', 'PR
 });
 
 // ============================================================================
-// 8. PORTAL DE CONTROL DE ACCESO (ONLINE + PAQUETE OFFLINE + TIEMPO REAL)
+// PORTAL DE CONTROL DE ACCESO (ATÓMICO, ESTRICTO E IDEMPOTENTE)
 // ============================================================================
 
 app.get('/api/access/events/:eventId/offline-bundle', requireAuth(['SUPERADMIN', 'PROMOTER', 'GATE_OPERATOR']), (req, res) => {
   const { eventId } = req.params;
+  // Minimización RGPD: solo descarga entradas VALID/USED y datos estrictamente necesarios en puerta
   const tickets = db.prepare(
-    `SELECT t.id, t.ticket_code, t.qr_payload, t.attendee_name, t.attendee_doc_id, t.seat_display, t.status, z.name AS zone_name
-     FROM tickets t JOIN event_zones z ON t.zone_id = z.id WHERE t.event_id = ?`
+    `SELECT t.ticket_code, t.qr_payload, t.attendee_name, t.seat_display, t.status, z.name AS zone_name
+     FROM tickets t JOIN event_zones z ON t.zone_id = z.id
+     WHERE t.event_id = ? AND t.status IN ('VALID', 'USED')`
   ).all(eventId);
 
   const accreditations = db.prepare(
-    `SELECT id, badge_code, qr_payload, full_name, doc_id, company, staff_role, photo_url, credential_format, allowed_zones_json, reentry_allowed, current_inside, is_revoked
-     FROM event_accreditations WHERE event_id = ?`
+    `SELECT badge_code, qr_payload, full_name, company, staff_role, credential_format, allowed_zones_json, reentry_allowed, current_inside, is_revoked
+     FROM event_accreditations WHERE event_id = ? AND is_revoked = 0`
   ).all(eventId);
 
   res.json({ syncedAt: new Date().toISOString(), tickets, accreditations });
 });
 
-app.post('/api/access/scan', requireAuth(['SUPERADMIN', 'PROMOTER', 'GATE_OPERATOR']), (req, res) => {
-  const { eventId, qrPayload, gateZone, direction = 'IN' } = req.body;
-
-  if (!qrPayload) return res.status(400).json({ granted: false, reason: 'QR VACÍO' });
-
-  // A. Entrada de Público (Un solo uso)
+// Transacción atómica de escaneo (impide paso simultáneo con dos pistolas)
+const atomicScanTx = db.transaction(({ eventId, qrPayload, gateZone, direction, operatorId }) => {
+  // 1. Entrada de público general
   if (qrPayload.startsWith('BT_TKT|')) {
     const ticket = db.prepare(
       `SELECT t.*, z.name AS zone_name FROM tickets t JOIN event_zones z ON t.zone_id = z.id
@@ -697,103 +814,200 @@ app.post('/api/access/scan', requireAuth(['SUPERADMIN', 'PROMOTER', 'GATE_OPERAT
 
     if (!ticket) {
       db.prepare(`INSERT INTO scan_logs (event_id, qr_payload, item_type, scan_direction, gate_name, result, operator_id, scanned_at) VALUES (?, ?, 'UNKNOWN', ?, ?, 'INVALID', ?, datetime('now'))`)
-        .run(eventId, qrPayload, direction, gateZone, req.user.id);
-      return res.status(404).json({ granted: false, reason: 'ENTRADA NO VÁLIDA PARA ESTE EVENTO' });
+        .run(eventId, qrPayload, direction, gateZone, operatorId);
+      return { status: 404, body: { granted: false, reason: 'ENTRADA NO VÁLIDA PARA ESTE EVENTO' } };
     }
 
     if (ticket.status === 'USED') {
       db.prepare(`INSERT INTO scan_logs (event_id, qr_payload, item_type, scan_direction, gate_name, result, operator_id, scanned_at) VALUES (?, ?, 'TICKET', ?, ?, 'DENIED_ALREADY_USED', ?, datetime('now'))`)
-        .run(eventId, qrPayload, direction, gateZone, req.user.id);
-      return res.status(409).json({
-        granted: false,
-        reason: `ENTRADA YA UTILIZADA (${ticket.checked_in_gate || 'Puerta'} · ${ticket.checked_in_at})`,
-        holder: { name: ticket.attendee_name, docId: ticket.attendee_doc_id, detail: ticket.seat_display }
-      });
+        .run(eventId, qrPayload, direction, gateZone, operatorId);
+      return {
+        status: 409,
+        body: {
+          granted: false,
+          reason: `ENTRADA YA UTILIZADA (${ticket.checked_in_gate || 'Puerta'} · ${ticket.checked_in_at})`,
+          holder: { name: ticket.attendee_name, docId: ticket.attendee_doc_id, detail: ticket.seat_display }
+        }
+      };
     }
 
-    db.prepare(`UPDATE tickets SET status = 'USED', checked_in_at = datetime('now'), checked_in_by = ?, checked_in_gate = ? WHERE id = ?`)
-      .run(req.user.id, gateZone, ticket.id);
-    db.prepare(`INSERT INTO scan_logs (event_id, qr_payload, item_type, scan_direction, gate_name, result, operator_id, scanned_at) VALUES (?, ?, 'TICKET', 'IN', ?, 'GRANTED', ?, datetime('now'))`)
-      .run(eventId, qrPayload, gateZone, req.user.id);
+    if (ticket.status !== 'VALID') {
+      db.prepare(`INSERT INTO scan_logs (event_id, qr_payload, item_type, scan_direction, gate_name, result, operator_id, scanned_at) VALUES (?, ?, 'TICKET', ?, ?, 'INVALID', ?, datetime('now'))`)
+        .run(eventId, qrPayload, direction, gateZone, operatorId);
+      return {
+        status: 403,
+        body: {
+          granted: false,
+          reason: `ENTRADA NO ACTIVA (ESTADO: ${ticket.status})`,
+          holder: { name: ticket.attendee_name, detail: ticket.seat_display }
+        }
+      };
+    }
 
-    return res.json({
-      granted: true,
-      type: 'PUBLIC_TICKET',
-      holder: { name: ticket.attendee_name, docId: ticket.attendee_doc_id, detail: ticket.seat_display, zone: ticket.zone_name }
-    });
+    const updated = db.prepare(
+      `UPDATE tickets SET status = 'USED', checked_in_at = datetime('now'), checked_in_by = ?, checked_in_gate = ?
+       WHERE id = ? AND status = 'VALID'`
+    ).run(operatorId, gateZone, ticket.id);
+
+    if (updated.changes === 0) {
+      return { status: 409, body: { granted: false, reason: 'CONFLICTO: ENTRADA VALIDADA SIMULTÁNEAMENTE EN OTRA PUERTA' } };
+    }
+
+    db.prepare(`INSERT INTO scan_logs (event_id, qr_payload, item_type, scan_direction, gate_name, result, operator_id, scanned_at) VALUES (?, ?, 'TICKET', 'IN', ?, 'GRANTED', ?, datetime('now'))`)
+      .run(eventId, qrPayload, gateZone, operatorId);
+
+    return {
+      status: 200,
+      body: {
+        granted: true,
+        type: 'PUBLIC_TICKET',
+        holder: { name: ticket.attendee_name, docId: ticket.attendee_doc_id, detail: ticket.seat_display, zone: ticket.zone_name }
+      }
+    };
   }
 
-  // B. Manilla o Escarapela de Staff / Artistas / Proveedores (Re-ingreso + Restricción de zona)
+  // 2. Acreditación de Staff / Artistas / Proveedores
   if (qrPayload.startsWith('BT_STF|')) {
     const badge = db.prepare(`SELECT * FROM event_accreditations WHERE qr_payload = ? AND event_id = ?`).get(qrPayload, eventId);
     if (!badge || badge.is_revoked) {
-      return res.status(403).json({ granted: false, reason: 'ACREDITACIÓN REVOCADA O INEXISTENTE' });
+      return { status: 403, body: { granted: false, reason: 'CREDENCIAL REVOCADA O INEXISTENTE' } };
     }
 
     const allowedZones = JSON.parse(badge.allowed_zones_json || '[]');
     if (gateZone && !allowedZones.includes('ALL_ACCESS') && !allowedZones.includes(gateZone)) {
       db.prepare(`INSERT INTO scan_logs (event_id, qr_payload, item_type, scan_direction, gate_name, result, operator_id, scanned_at) VALUES (?, ?, 'ACCREDITATION', ?, ?, 'DENIED_WRONG_ZONE', ?, datetime('now'))`)
-        .run(eventId, qrPayload, direction, gateZone, req.user.id);
-      return res.status(403).json({
-        granted: false,
-        reason: `SIN PERMISO PARA ZONA: ${gateZone}`,
-        holder: { name: badge.full_name, role: badge.staff_role, company: badge.company, photo: badge.photo_url }
-      });
+        .run(eventId, qrPayload, direction, gateZone, operatorId);
+      return {
+        status: 403,
+        body: {
+          granted: false,
+          reason: `ACCESO DENEGADO EN ZONA: ${gateZone}`,
+          holder: { name: badge.full_name, role: badge.staff_role, company: badge.company, photo: badge.photo_url }
+        }
+      };
+    }
+
+    // Aplicación estricta de reentry_allowed
+    if (direction === 'IN' && !badge.reentry_allowed && badge.current_inside === 1) {
+      db.prepare(`INSERT INTO scan_logs (event_id, qr_payload, item_type, scan_direction, gate_name, result, operator_id, scanned_at) VALUES (?, ?, 'ACCREDITATION', 'IN', ?, 'DENIED_ALREADY_USED', ?, datetime('now'))`)
+        .run(eventId, qrPayload, gateZone, operatorId);
+      return {
+        status: 409,
+        body: {
+          granted: false,
+          reason: 'CREDENCIAL SIN RE-INGRESO Y YA FIGURA DENTRO DEL RECINTO',
+          holder: { name: badge.full_name, role: badge.staff_role, company: badge.company, photo: badge.photo_url }
+        }
+      };
     }
 
     const nextInside = direction === 'IN' ? 1 : 0;
     db.prepare(`UPDATE event_accreditations SET current_inside = ? WHERE id = ?`).run(nextInside, badge.id);
     db.prepare(`INSERT INTO scan_logs (event_id, qr_payload, item_type, scan_direction, gate_name, result, operator_id, scanned_at) VALUES (?, ?, 'ACCREDITATION', ?, ?, 'GRANTED', ?, datetime('now'))`)
-      .run(eventId, qrPayload, direction, gateZone, req.user.id);
+      .run(eventId, qrPayload, direction, gateZone, operatorId);
 
-    return res.json({
-      granted: true,
-      type: 'STAFF_ACCREDITATION',
-      direction,
-      holder: {
-        name: badge.full_name,
-        docId: badge.doc_id,
-        role: badge.staff_role,
-        company: badge.company,
-        format: badge.credential_format,
-        photo: badge.photo_url,
-        allowedZones
+    return {
+      status: 200,
+      body: {
+        granted: true,
+        type: 'STAFF_ACCREDITATION',
+        direction,
+        holder: {
+          name: badge.full_name,
+          docId: badge.doc_id,
+          role: badge.staff_role,
+          company: badge.company,
+          format: badge.credential_format,
+          photo: badge.photo_url,
+          allowedZones
+        }
       }
-    });
+    };
   }
 
-  res.status(400).json({ granted: false, reason: 'CÓDIGO QR DESCONOCIDO' });
+  return { status: 400, body: { granted: false, reason: 'CÓDIGO QR DESCONOCIDO' } };
 });
 
+app.post('/api/access/scan', requireAuth(['SUPERADMIN', 'PROMOTER', 'GATE_OPERATOR']), (req, res) => {
+  const { eventId, qrPayload, gateZone, direction = 'IN' } = req.body;
+  if (!qrPayload) return res.status(400).json({ granted: false, reason: 'QR VACÍO' });
+
+  const outcome = atomicScanTx({
+    eventId,
+    qrPayload: qrPayload.trim(),
+    gateZone,
+    direction,
+    operatorId: req.user.id
+  });
+  res.status(outcome.status).json(outcome.body);
+});
+
+// Sincronización idempotente de registros offline
 app.post('/api/access/sync-offline-logs', requireAuth(['SUPERADMIN', 'PROMOTER', 'GATE_OPERATOR']), (req, res) => {
   const { eventId, logs = [] } = req.body;
+  let syncedCount = 0;
+  let conflictsCount = 0;
+
   const syncTx = db.transaction(() => {
     for (const item of logs) {
+      if (item.scanUuid) {
+        const exists = db.prepare(`SELECT id FROM scan_logs WHERE scan_uuid = ?`).get(item.scanUuid);
+        if (exists) continue; // Idempotencia: ya sincronizado previamente
+      }
+
+      let finalResult = item.result;
+
       if (item.qrPayload.startsWith('BT_TKT|') && item.result === 'GRANTED') {
-        db.prepare(
+        const upd = db.prepare(
           `UPDATE tickets SET status = 'USED', checked_in_at = ?, checked_in_by = ?, checked_in_gate = ?
            WHERE qr_payload = ? AND event_id = ? AND status = 'VALID'`
         ).run(item.scannedAt, req.user.id, item.gateZone, item.qrPayload, eventId);
+
+        if (upd.changes === 0) {
+          finalResult = 'DENIED_ALREADY_USED';
+          conflictsCount++;
+        }
       }
+
+      if (item.qrPayload.startsWith('BT_STF|') && item.result === 'GRANTED') {
+        const nextInside = item.direction === 'OUT' ? 0 : 1;
+        db.prepare(`UPDATE event_accreditations SET current_inside = ? WHERE qr_payload = ? AND event_id = ?`)
+          .run(nextInside, item.qrPayload, eventId);
+      }
+
       db.prepare(
-        `INSERT INTO scan_logs (event_id, qr_payload, item_type, scan_direction, gate_name, result, operator_id, scanned_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(eventId, item.qrPayload, item.itemType, item.direction || 'IN', item.gateZone, item.result, req.user.id, item.scannedAt);
+        `INSERT OR IGNORE INTO scan_logs (scan_uuid, event_id, qr_payload, item_type, scan_direction, gate_name, result, operator_id, scanned_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        item.scanUuid || uuidv4(),
+        eventId,
+        item.qrPayload,
+        item.itemType,
+        item.direction || 'IN',
+        item.gateZone,
+        finalResult,
+        req.user.id,
+        item.scannedAt
+      );
+      syncedCount++;
     }
   });
+
   syncTx();
-  res.json({ synced: logs.length });
+  res.json({ synced: syncedCount, conflicts: conflictsCount });
 });
 
 app.get('/api/access/events/:eventId/live-stats', requireAuth(['SUPERADMIN', 'PROMOTER', 'GATE_OPERATOR']), (req, res) => {
   const { eventId } = req.params;
   const ticketStats = db.prepare(
     `SELECT COUNT(*) AS total_sold, COALESCE(SUM(CASE WHEN status = 'USED' THEN 1 ELSE 0 END), 0) AS total_entered
-     FROM tickets WHERE event_id = ?`
+     FROM tickets WHERE event_id = ? AND status IN ('VALID', 'USED')`
   ).get(eventId);
 
   const zoneBreakdown = db.prepare(
-    `SELECT z.name, COUNT(t.id) AS sold, COALESCE(SUM(CASE WHEN t.status = 'USED' THEN 1 ELSE 0 END), 0) AS entered
+    `SELECT z.name,
+            COUNT(CASE WHEN t.status IN ('VALID', 'USED') THEN 1 END) AS sold,
+            COALESCE(SUM(CASE WHEN t.status = 'USED' THEN 1 ELSE 0 END), 0) AS entered
      FROM event_zones z LEFT JOIN tickets t ON t.zone_id = z.id
      WHERE z.event_id = ? GROUP BY z.id`
   ).all(eventId);
@@ -813,7 +1027,7 @@ app.get('/api/access/events/:eventId/live-stats', requireAuth(['SUPERADMIN', 'PR
 });
 
 // ============================================================================
-// 9. ENTREGA DEL FRONTEND COMPILADO (SPA POR SUBDOMINIO)
+// ENTREGA DEL FRONTEND COMPILADO
 // ============================================================================
 
 const distPath = path.join(__dirname, '..', 'dist');
